@@ -1,0 +1,1579 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blackjack AI Analyzer</title>
+<meta name="claude:search" content="Strumento di ricerca per il blackjack: riconosce le carte dalla telecamera o da foto e video, ricostruisce la mano e calcola il valore atteso esatto di ogni azione sulla composizione residua del sabot. Include conteggio Hi-Lo, simulatore Monte Carlo con seed e una dashboard scientifica. Tavolo verde, carte bianche, numeri grandi.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800&family=Archivo+Narrow:wght@500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: strumento di laboratorio, preciso e sobrio
+   IDEA: il tavolo da gioco come banco di misura: panno verde, carte vere, lettura strumentale
+   PICTURE: la decisione con le barre di EV per azione, accanto al tavolo ricostruito
+   COLOUR and TYPE: panno #0d3a2b, carta #fbfaf6, rosso carta #d92f3b; Archivo + Archivo Narrow
+   LAYOUT: una colonna su telefono (decisione, tavolo, camera); due colonne oltre 980px */
+:root{color-scheme:dark;--felt:#0d3a2b;--felt2:#0a2f23;--line:rgba(255,255,255,.14);--ink:#f2f5f2;--mute:#a9c1b5;--card:#fbfaf6;--cink:#16201b;--red:#d92f3b;--good:#5fd39a;--warn:#f0b44c;--bar:#e9efe9}
+:root[data-theme=light]{--felt:#e8efe9;--felt2:#dfe8e1;--line:rgba(0,0,0,.14);--ink:#10241b;--mute:#4b6357;--bar:#173a2c;color-scheme:light}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--felt);color:var(--ink);font:16px/1.5 Archivo,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Archivo Narrow",Archivo,sans-serif;line-height:1.1;margin:0}
+button,select,input{font:inherit;color:inherit}
+button{min-height:44px;border-radius:10px;border:1px solid var(--line);background:transparent;padding:0 14px;cursor:pointer}
+button.pri{background:var(--card);color:var(--cink);border-color:var(--card);font-weight:600}
+button.on{background:var(--ink);color:var(--felt)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+select,input[type=number],input[type=text]{min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--felt2);padding:0 10px;font-size:16px}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.mute{color:var(--mute)}.small{font-size:13px}
+.panel{background:var(--felt2);border:1px solid var(--line);border-radius:16px;padding:16px}
+.scroll{overflow-x:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;justify-content:space-between;padding:14px max(4vw,14px)}
+header h1{font-size:26px;letter-spacing:-.01em}
+nav{display:flex;gap:6px;overflow-x:auto;padding:0 max(4vw,14px) 10px;border-bottom:1px solid var(--line)}
+nav button{flex:none;font-size:15px}
+main{padding:16px max(4vw,14px) 40px;max-width:1320px;margin:0 auto}
+.grid{display:grid;gap:16px;grid-template-columns:minmax(0,1fr);align-content:start}
+@media(min-width:980px){.grid.two{grid-template-columns:minmax(0,1.05fr) minmax(0,1fr)}}
+.view{display:none}.view.active{display:block}
+</style>
+<header>
+  <h1>Blackjack AI Analyzer</h1>
+  <div class="small mute" id="shoeInfo">—</div>
+</header>
+<nav id="tabs">
+  <button data-v="live" class="on">Telecamera</button>
+  <button data-v="manual">Input manuale</button>
+  <button data-v="sim">Simulation Lab</button>
+  <button data-v="dash">Dashboard scientifica</button>
+  <button data-v="rules">Regole e calibrazione</button>
+</nav>
+<main>
+<style>
+.decision .act{font:800 clamp(40px,9vw,64px)/1 "Archivo Narrow",sans-serif;letter-spacing:-.02em}
+.decision .act.eq{font-size:clamp(28px,6vw,40px)}
+.evrow{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;padding:5px 0}
+.evrow .b{height:12px;background:var(--line);border-radius:6px;position:relative;overflow:hidden}
+.evrow .b i{position:absolute;top:0;bottom:0;background:var(--bar);border-radius:6px}
+.evrow .b i.neg{background:var(--red)}
+.evrow.best .name{font-weight:800}
+.wpl{display:flex;height:10px;border-radius:5px;overflow:hidden;margin:10px 0 4px}
+.wpl span:nth-child(1){background:var(--good)}.wpl span:nth-child(2){background:var(--mute)}.wpl span:nth-child(3){background:var(--red)}
+.trio{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px}
+.trio div{border:1px solid var(--line);border-radius:12px;padding:8px 10px}
+.trio b{display:block;font:700 20px "Archivo Narrow",sans-serif}
+.warnbox{border-left:3px solid var(--warn);padding:6px 10px;margin-top:10px;font-size:14px}
+details{margin-top:10px}summary{cursor:pointer;min-height:32px}
+</style>
+<!-- DECISIONE condivisa da Telecamera e Input manuale -->
+<template id="decisionTpl"></template>
+<section class="view active" id="v-live">
+  <div class="grid two">
+    <div class="grid">
+      <div class="panel decision" id="decisionLive"></div>
+      <div class="panel" id="tableLive"></div>
+    </div>
+    <div class="grid">
+      <div class="panel" id="camPanel">
+        <style>
+        .cam{position:relative;background:#000;border-radius:12px;overflow:hidden;aspect-ratio:4/3}
+        .cam video,.cam canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+        .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+        .chips{display:flex;flex-wrap:wrap;gap:6px}
+        </style>
+        <div class="row" style="justify-content:space-between;margin-bottom:10px">
+          <h2 style="font-size:22px">Acquisizione</h2>
+          <span class="small" id="camStatus">Telecamera spenta</span>
+        </div>
+        <div class="cam"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
+        <div class="row" style="margin-top:10px">
+          <button class="pri" id="camBtn">Avvia telecamera</button>
+          <label class="small mute">Foto o schermata <input type="file" id="photoIn" accept="image/*" capture="environment"></label>
+          <label class="small mute">Video registrato <input type="file" id="videoIn" accept="video/*"></label>
+        </div>
+        <div class="row small" style="margin-top:10px">
+          <label>Linea dealer / giocatore <input type="range" id="zone1" min="0.15" max="0.85" step="0.01" value="0.45"></label>
+          <label>Linea altri giocatori <input type="range" id="zone2" min="0.15" max="0.95" step="0.01" value="0.45"></label>
+          <label><input type="checkbox" id="autoRound" checked> nuova mano quando il tavolo si svuota</label>
+        </div>
+        <p class="small mute" style="margin:8px 0 0">Sopra la prima linea: dealer. Tra le due linee: altri giocatori. Sotto: la tua mano. Tieni le carte separate: carte sovrapposte vengono segnalate e vanno inserite a mano.</p>
+        <div id="pending"></div>
+      </div>
+      <div class="panel" id="analysisLive"></div>
+    </div>
+  </div>
+</section>
+
+<section class="view" id="v-manual">
+  <style>
+  .keypad{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-top:10px}
+  .keypad button{font:700 20px "Archivo Narrow",sans-serif;background:var(--card);color:var(--cink);border:0}
+  .seg{display:flex;flex-wrap:wrap;gap:6px}
+  </style>
+  <div class="grid two">
+    <div class="grid">
+      <div class="panel decision" id="decisionManual"></div>
+      <div class="panel">
+        <h2 style="font-size:22px">Inserisci le carte</h2>
+        <div class="seg" id="target" style="margin-top:10px">
+          <button data-t="player" class="on">La mia mano</button><button data-t="dealer">Dealer</button><button data-t="other">Altri giocatori</button><button data-t="seen">Solo uscita</button>
+        </div>
+        <div class="keypad" id="keypad"></div>
+        <p class="small mute">"Solo uscita" registra carte viste (scarti, mani precedenti) che cambiano la composizione ma non stanno sul tavolo.</p>
+      </div>
+    </div>
+    <div class="grid"><div class="panel" id="tableManual"></div><div class="panel" id="analysisManual"></div></div>
+  </div>
+</section>
+
+<section class="view" id="v-sim">
+  <style>.hist{display:flex;align-items:flex-end;gap:3px;height:140px;margin-top:10px}.hist div{flex:1;background:var(--bar);border-radius:3px 3px 0 0;position:relative}.hist small{position:absolute;bottom:-20px;left:50%;transform:translateX(-50%);font-size:11px;color:var(--mute)}
+  table{border-collapse:collapse;width:100%;font-size:14px}th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right}th:first-child,td:first-child{text-align:left}</style>
+  <div class="grid two">
+    <div class="panel">
+      <h2 style="font-size:22px">Simulation Lab</h2>
+      <p class="mute small">Monte Carlo con seed riproducibile sulle regole correnti. Stesso seed, stesse regole e stesso numero di mani danno sempre lo stesso risultato.</p>
+      <div class="row" style="margin:10px 0"><span class="small">Mani</span>
+        <div class="seg" id="simN"><button data-n="10000">10.000</button><button data-n="100000" class="on">100.000</button><button data-n="1000000">1.000.000</button></div>
+        <input type="number" id="simCustom" placeholder="personalizzato" min="100" step="1000" style="width:10em">
+      </div>
+      <div class="row" style="margin:10px 0">
+        <label class="small">Seed <input type="number" id="simSeed" value="12345" style="width:8em"></label>
+        <label class="small">Strategia <select id="simStrat"><option value="basic">Basic Strategy</option><option value="cd">Composition-dependent (lenta, max 20.000 mani)</option></select></label>
+        <label class="small">Puntate <select id="simSpread"><option value="1">Fisse</option><option value="8">Variabili 1–8 secondo il True Count</option><option value="kelly">Kelly sul vantaggio Hi-Lo</option></select></label>
+        <label class="small">Bankroll Kelly <input type="number" id="simBank" value="10000" style="width:7em"></label>
+        <label class="small">Frazione <select id="simFrac"><option value="1">1</option><option value="0.5" selected>½</option><option value="0.25">¼</option></select></label>
+      </div>
+      <button class="pri" id="simRun">Avvia simulazione</button>
+      <div class="small mute" id="simProg" style="margin-top:8px"></div>
+      <div id="simOut" style="margin-top:12px"></div>
+    </div>
+    <div class="panel"><h2 style="font-size:22px">Valore esatto per confronto</h2><div id="simExact" class="small" style="margin-top:8px"></div><div id="simTC" style="margin-top:12px"></div></div>
+  </div>
+</section>
+
+<section class="view" id="v-dash"><div class="grid two"><div class="grid" id="dashL"></div><div class="grid" id="dashR"></div></div></section>
+
+<section class="view" id="v-rules">
+  <style>.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}.form label{display:grid;gap:4px;font-size:14px}.cal{display:grid;grid-template-columns:repeat(auto-fill,minmax(54px,1fr));gap:6px;margin-top:10px}.cal span{border:1px solid var(--line);border-radius:8px;text-align:center;padding:6px 0;font-weight:700}.cal span.ok{background:var(--card);color:var(--cink)}</style>
+  <div class="grid two">
+    <div class="panel"><h2 style="font-size:22px">Regole del tavolo</h2><div class="form" id="rulesForm" style="margin-top:12px"></div><p class="small mute" id="bsStatus"></p></div>
+    <div class="panel"><h2 style="font-size:22px">Calibrazione del riconoscimento</h2>
+      <p class="small mute">Il riconoscimento confronta l'indice d'angolo con modelli del tuo mazzo. Mostra una carta alla volta, ben illuminata e da sola nell'inquadratura (o caricane la foto), scegli rango e seme e acquisisci. Servono i 13 ranghi e almeno una carta per seme.</p>
+      <div class="row" style="margin-top:10px"><select id="calRank"></select><select id="calSuit"><option>♠</option><option>♥</option><option>♦</option><option>♣</option></select>
+        <button class="pri" id="calShot">Acquisisci dalla telecamera</button><label class="small mute">da foto <input type="file" id="calFile" accept="image/*" capture="environment"></label></div>
+      <div class="cal" id="calGrid"></div>
+      <p class="small" id="calMsg"></p>
+      <button id="calReset">Cancella calibrazione</button>
+    </div>
+  </div>
+</section>
+<p class="small mute" style="padding:0 max(4vw,14px) 30px;max-width:1320px;margin:0 auto">Strumento per studio, simulazione e analisi di partite registrate. Non interagisce con piattaforme di gioco. In molte giurisdizioni usare dispositivi di assistenza al tavolo di un casinò è vietato.</p>
+
+<script id="s-engine">/* Blackjack AI Analyzer — Mathematical Engine
+ * Valori: indice 1 = Asso, 2..9, 10 = tutte le carte di valore dieci (10,J,Q,K).
+ * Sabot: array di 11 interi, n[0] inutilizzato.
+ * Tutti gli EV sono in unità della puntata iniziale.
+ */
+(function (root) {
+  'use strict';
+
+  const OFF = 8, L = 17; // distribuzioni del risultato netto da -8 a +8 unità
+
+  function defaultRules() {
+    return {
+      decks: 6, h17: false, peek: 'US', bjPay: 1.5, das: true, doubleOn: 'any',
+      maxHands: 4, rsa: false, hitSplitAces: false, surrender: 'none', penetration: 0.75
+    };
+  }
+  function fullShoe(decks) {
+    const n = new Array(11).fill(0);
+    for (let i = 1; i <= 9; i++) n[i] = 4 * decks;
+    n[10] = 16 * decks;
+    return n;
+  }
+  const key = n => n.join(',');
+  function total(n) { let s = 0; for (let i = 1; i <= 10; i++) s += n[i]; return s; }
+  const best = (h, a) => (a && h + 10 <= 21) ? h + 10 : h;
+  const isSoft = (h, a) => a && h + 10 <= 21;
+
+  const zero = () => new Float64Array(L);
+  function point(net) { const d = zero(); d[net + OFF] = 1; return d; }
+  function addScaled(acc, d, p) { for (let k = 0; k < L; k++) acc[k] += p * d[k]; }
+  function scale2(d) {
+    const o = zero();
+    for (let k = 0; k < L; k++) if (d[k]) o[2 * (k - OFF) + OFF] += d[k];
+    return o;
+  }
+  function conv(a, b) {
+    const o = zero();
+    for (let i = 0; i < L; i++) {
+      if (!a[i]) continue;
+      for (let j = 0; j < L; j++) {
+        if (!b[j]) continue;
+        const net = (i - OFF) + (j - OFF);
+        const idx = Math.max(0, Math.min(L - 1, net + OFF));
+        o[idx] += a[i] * b[j];
+      }
+    }
+    return o;
+  }
+  function evOf(d) { let e = 0; for (let k = 0; k < L; k++) e += (k - OFF) * d[k]; return e; }
+  function wpl(d) {
+    let w = 0, p = 0, l = 0;
+    for (let k = 0; k < L; k++) { if (k > OFF) w += d[k]; else if (k === OFF) p += d[k]; else l += d[k]; }
+    return { win: w, push: p, lose: l };
+  }
+  const BUST = { ev: -1, d: point(-1) };
+  const res = d => ({ ev: evOf(d), d });
+
+  function handValue(cards) {
+    let h = 0, a = false;
+    for (const c of cards) { h += c; if (c === 1) a = true; }
+    return { h, a, best: best(h, a), soft: isSoft(h, a) };
+  }
+
+  class Engine {
+    constructor(rules) {
+      this.r = Object.assign(defaultRules(), rules || {});
+      this.dMemo = new Map(); this.ddMemo = new Map();
+      this.sMemo = new Map(); this.hMemo = new Map(); this.spMemo = new Map(); this.bsMemo = new Map();
+    }
+    clear() { this.dMemo.clear(); this.ddMemo.clear(); this.sMemo.clear(); this.hMemo.clear(); this.spMemo.clear(); }
+    cond(u) { return this.r.peek === 'US' && (u === 1 || u === 10); }
+    /* Probabilità che la prossima carta del giocatore abbia valore i.
+     * Con peek USA e upcard A/10 la carta coperta è nota non essere 10/A: è ancora nel sabot n
+     * ma non può essere pescata dal giocatore. Esatto: P(i) = (n_i - q_i)/(N-1),
+     * q_i = P(coperta = i) = n_i/(N - n_x) per i != x, q_x = 0. Senza condizione: n_i/N. */
+    drawProbs(n, u) {
+      const N = total(n), p = new Array(11).fill(0);
+      if (!this.cond(u)) { for (let i = 1; i <= 10; i++) p[i] = n[i] / N; return p; }
+      const x = u === 1 ? 10 : 1, D = N - n[x];
+      for (let i = 1; i <= 10; i++) { const q = i === x ? 0 : n[i] / D; p[i] = (n[i] - q) / (N - 1); }
+      return p;
+    }
+
+    // Il dealer continua da (h, a) con sabot n. Ritorna [P17,P18,P19,P20,P21,Pbust]
+    dealerFrom(h, a, n) {
+      const b = best(h, a);
+      if (b > 21) return [0, 0, 0, 0, 0, 1];
+      const soft = isSoft(h, a);
+      if (b >= 18 || (b === 17 && !(soft && this.r.h17))) { const d = [0, 0, 0, 0, 0, 0]; d[b - 17] = 1; return d; }
+      const k = h + '|' + (a ? 1 : 0) + '|' + key(n);
+      const m = this.dMemo.get(k); if (m) return m;
+      const N = total(n);
+      if (N === 0) throw new Error('Sabot esaurito durante il turno del dealer');
+      const d = [0, 0, 0, 0, 0, 0];
+      for (let i = 1; i <= 10; i++) {
+        if (!n[i]) continue;
+        const p = n[i] / N; n[i]--;
+        const s = this.dealerFrom(h + i, a || i === 1, n);
+        n[i]++;
+        for (let j = 0; j < 6; j++) d[j] += p * s[j];
+      }
+      this.dMemo.set(k, d); return d;
+    }
+
+    // Distribuzione finale del dealer con upcard u; n esclude upcard e carte note.
+    // d: probabilità finali senza blackjack; bj: P(blackjack) rimasta nel modello;
+    // pbj: P(blackjack) incondizionata (utile prima del peek)
+    dealerDist(u, n) {
+      const c = this.cond(u);
+      const k = u + '|' + key(n);
+      const m = this.ddMemo.get(k); if (m) return m;
+      const N = total(n);
+      let pbj = 0, norm = 0; const d = [0, 0, 0, 0, 0, 0];
+      for (let i = 1; i <= 10; i++) {
+        if (!n[i]) continue;
+        const p = n[i] / N;
+        if ((u === 1 && i === 10) || (u === 10 && i === 1)) { pbj += p; continue; }
+        norm += p; n[i]--;
+        const s = this.dealerFrom(u + i, u === 1 || i === 1, n);
+        n[i]++;
+        for (let j = 0; j < 6; j++) d[j] += p * s[j];
+      }
+      let out;
+      if (c) out = { d: d.map(x => x / norm), bj: 0, pbj };
+      else out = { d, bj: pbj, pbj };
+      this.ddMemo.set(k, out); return out;
+    }
+
+    stand(h, a, n, u) {
+      const p = best(h, a);
+      if (p > 21) return BUST;
+      const k = u + '|' + p + '|' + key(n);
+      const m = this.sMemo.get(k); if (m) return m;
+      const dd = this.dealerDist(u, n);
+      let w = dd.d[5], pu = 0, l = dd.bj;
+      for (let t = 17; t <= 21; t++) { const q = dd.d[t - 17]; if (p > t) w += q; else if (p === t) pu += q; else l += q; }
+      const d = zero(); d[OFF + 1] = w; d[OFF] = pu; d[OFF - 1] = l;
+      const r = res(d); this.sMemo.set(k, r); return r;
+    }
+    // miglior valore tra stand e hit (nessun raddoppio), gioco ottimo successivo
+    bestSH(h, a, n, u) {
+      const b = best(h, a);
+      if (b > 21) return BUST;
+      const s = this.stand(h, a, n, u);
+      if (b === 21) return s;
+      const hh = this.hit(h, a, n, u);
+      return hh.ev > s.ev ? hh : s;
+    }
+    hit(h, a, n, u) {
+      const k = u + '|' + h + '|' + (a ? 1 : 0) + '|' + key(n);
+      const m = this.hMemo.get(k); if (m) return m;
+      const P = this.drawProbs(n, u); const d = zero();
+      for (let i = 1; i <= 10; i++) {
+        if (!n[i] || P[i] <= 0) continue;
+        const p = P[i]; n[i]--;
+        const r = this.bestSH(h + i, a || i === 1, n, u);
+        n[i]++;
+        addScaled(d, r.d, p);
+      }
+      const r = res(d); this.hMemo.set(k, r); return r;
+    }
+    double(h, a, n, u) {
+      const P = this.drawProbs(n, u); const d = zero();
+      for (let i = 1; i <= 10; i++) {
+        if (!n[i] || P[i] <= 0) continue;
+        const p = P[i]; n[i]--;
+        const r = this.stand(h + i, a || i === 1, n, u);
+        n[i]++;
+        addScaled(d, scale2(r.d), p);
+      }
+      return res(d);
+    }
+    canDoubleTotal(h, a) {
+      const r = this.r.doubleOn;
+      if (r === 'any') return true;
+      if (isSoft(h, a)) return false;
+      if (r === '9-11') return h >= 9 && h <= 11;
+      if (r === '10-11') return h === 10 || h === 11;
+      return true;
+    }
+    // mano dopo split: carta c della coppia + carta i ricevuta; n esclude già i
+    postSplit(c, i, n, u) {
+      const h = c + i, a = c === 1 || i === 1;
+      if (c === 1 && !this.r.hitSplitAces) return this.stand(h, a, n, u);
+      let b = this.bestSH(h, a, n, u);
+      if (this.r.das && this.canDoubleTotal(h, a)) { const dd = this.double(h, a, n, u); if (dd.ev > b.ev) b = dd; }
+      return b;
+    }
+    // valore di uno "slot" di split che parte con c; m = mani totali correnti
+    splitSlot(c, n, u, m) {
+      const k = c + '|' + m + '|' + u + '|' + key(n);
+      const mm = this.spMemo.get(k); if (mm) return mm;
+      const P = this.drawProbs(n, u); const d = zero();
+      for (let i = 1; i <= 10; i++) {
+        if (!n[i] || P[i] <= 0) continue;
+        const p = P[i]; n[i]--;
+        let r = this.postSplit(c, i, n, u);
+        if (i === c && m < this.r.maxHands && (c !== 1 || this.r.rsa)) {
+          const s = this.splitSlot(c, n, u, m + 1);
+          const re = res(conv(s.d, s.d));
+          if (re.ev > r.ev) r = re;
+        }
+        n[i]++;
+        addScaled(d, r.d, p);
+      }
+      const r = res(d); this.spMemo.set(k, r); return r;
+    }
+    split(c, n, u, handsSoFar) {
+      const s = this.splitSlot(c, n, u, (handsSoFar || 1) + 1);
+      return res(conv(s.d, s.d));
+    }
+
+    /* Analisi completa di una mano.
+     * q = { cards:[...], up, shoe:n (già senza carte del giocatore e upcard),
+     *       afterSplit, splitAces, hands (mani correnti, default 1) }
+     */
+    analyze(q) {
+      const t0 = Date.now();
+      if (this.dMemo.size + this.hMemo.size > 1500000) this.clear();
+      const r = this.r, u = q.up, n = q.shoe.slice();
+      const hv = handValue(q.cards);
+      const nc = q.cards.length;
+      const ctx = { afterSplit: !!q.afterSplit, splitAces: !!q.splitAces, hands: q.hands || 1 };
+      const dd = this.dealerDist(u, n);
+      const N = total(n);
+      const out = { actions: {}, up: u, cards: q.cards.slice(), total: hv.best, soft: hv.soft, notes: [], insurance: null };
+      const assumptions = [
+        'Composizione residua: ' + N + ' carte non osservate',
+        r.decks + ' mazzi, dealer ' + (r.h17 ? 'H17' : 'S17') + ', peek ' + r.peek + ', blackjack ' + (r.bjPay === 1.5 ? '3:2' : '6:5'),
+        'Gioco ottimo nelle decisioni successive, aggiornato per composizione'
+      ];
+      if (this.cond(u)) assumptions.push('Valori condizionati al dealer senza blackjack (peek già avvenuto)');
+      if (this.cond(u)) assumptions.push('Le pescate del giocatore sono condizionate esattamente alla carta coperta non-blackjack');
+
+      if (u === 1) {
+        const p10 = n[10] / N;
+        out.insurance = { ev: 3 * p10 - 1, p10, take: 3 * p10 - 1 > 0 };
+      }
+      if (nc === 2 && hv.best === 21 && !ctx.afterSplit) {
+        const pbj = dd.pbj;
+        out.blackjack = {
+          evAfterPeek: this.cond(u) ? r.bjPay : r.bjPay * (1 - pbj),
+          evPrePeek: r.bjPay * (1 - pbj),
+          evenMoney: u === 1 ? 1 : null, pDealerBJ: pbj
+        };
+        out.best = 'BLACKJACK';
+        out.assumptions = assumptions; out.ms = Date.now() - t0;
+        return out;
+      }
+      if (hv.best > 21) { out.best = 'BUST'; out.assumptions = assumptions; out.ms = Date.now() - t0; return out; }
+
+      const A = out.actions;
+      const onlyStand = ctx.splitAces && !r.hitSplitAces;
+      A.STAND = Object.assign({ method: 'esatto' }, this.stand(hv.h, hv.a, n, u));
+      if (!onlyStand && hv.best < 21) A.HIT = Object.assign({ method: 'esatto' }, this.hit(hv.h, hv.a, n, u));
+      if (!onlyStand && nc === 2 && (!ctx.afterSplit || r.das) && this.canDoubleTotal(hv.h, hv.a))
+        A.DOUBLE = Object.assign({ method: 'esatto' }, this.double(hv.h, hv.a, n, u));
+      if (nc === 2 && q.cards[0] === q.cards[1] && ctx.hands < r.maxHands && !(ctx.afterSplit && q.cards[0] === 1 && !r.rsa)) {
+        const c = q.cards[0];
+        const canRe = ctx.hands + 1 < r.maxHands && (c !== 1 || r.rsa);
+        A.SPLIT = Object.assign(canRe
+          ? { method: 'resplit valutato per slot indipendenti; errore misurato con Monte Carlo non rilevabile (|errore| < 0,005 unità al 95%)', approx: true, errorBound: 0.005 }
+          : { method: 'esatto per la strategia che decide ogni mano sulle proprie carte (verificato per enumerazione completa)', approx: false, errorBound: 0 },
+          this.split(c, n, u, ctx.hands));
+        A.SPLIT.distNote = 'distribuzione degli esiti calcolata assumendo mani indipendenti; l\'EV non dipende da questa ipotesi';
+      }
+      if (nc === 2 && !ctx.afterSplit && r.surrender !== 'none') A.SURRENDER = { ev: -0.5, d: point(-1), method: 'esatto', exactNet: -0.5 };
+
+      // Early surrender: i valori vanno confrontati prima del peek
+      if (r.surrender === 'early' && this.cond(u)) {
+        const pbj = dd.pbj;
+        for (const k of Object.keys(A)) {
+          if (k === 'SURRENDER') continue;
+          const d = zero(); addScaled(d, A[k].d, 1 - pbj); d[OFF - 1] += pbj;
+          A[k] = Object.assign({}, A[k], res(d));
+        }
+        assumptions.push('Early surrender: tutti i valori sono calcolati prima del peek del dealer');
+      }
+      let bestK = null;
+      for (const k of Object.keys(A)) { const o = wpl(A[k].d); A[k].win = o.win; A[k].push = o.push; A[k].lose = o.lose; if (!bestK || A[k].ev > A[bestK].ev) bestK = k; }
+      out.best = bestK;
+      const sorted = Object.keys(A).sort((x, y) => A[y].ev - A[x].ev);
+      out.order = sorted;
+      out.deltaEV = sorted.length > 1 ? A[sorted[0]].ev - A[sorted[1]].ev : null;
+      const eb = sorted.slice(0, 2).reduce((m, k) => Math.max(m, A[k].errorBound || 0), 0);
+      out.equivalent = out.deltaEV !== null && (out.deltaEV < 0.001 || out.deltaEV < eb);
+      out.dealer = { p17: dd.d[0], p18: dd.d[1], p19: dd.d[2], p20: dd.d[3], p21: dd.d[4], bust: dd.d[5], bj: dd.bj, pbj: dd.pbj };
+      out.assumptions = assumptions;
+      out.ms = Date.now() - t0;
+      return out;
+    }
+
+
+    /* EV esatto di una strategia fissa (tabella Basic Strategy T), stesse regole e stesse
+     * convenzioni del simulatore: serve a confrontare simulazione e calcolo a parità di strategia. */
+    bsChoice(T, h, a, nc, ctx, u, pairCard) {
+      const r = this.r, b = best(h, a);
+      if (b >= 21) return 'STAND';
+      const legal = ['STAND', 'HIT'];
+      if (nc === 2 && (!ctx.afterSplit || r.das) && this.canDoubleTotal(h, a)) legal.push('DOUBLE');
+      if (pairCard) legal.push('SPLIT');
+      if (nc === 2 && !ctx.afterSplit && r.surrender !== 'none') legal.push('SURRENDER');
+      const cards = pairCard ? [pairCard, pairCard] : (isSoft(h, a) ? [1, h - 1] : [Math.min(10, h - 2), 2]);
+      // la scelta dipende solo da totale, soft/hard, numero di carte e coppia: come nel simulatore
+      if (!pairCard && !isSoft(h, a)) { const cell = T.hard[Math.max(5, b)]; return pick(cell && cell[u], legal); }
+      if (!pairCard) { const cell = T.soft[b]; return pick(cell && cell[u], legal); }
+      return pick(T.pair[pairCard] && T.pair[pairCard][u], legal);
+    }
+    evalBS(T, h, a, nc, n, u, ctx) {
+      const k = 'B' + u + '|' + h + '|' + (a ? 1 : 0) + '|' + Math.min(nc, 3) + '|' + (ctx.afterSplit ? 1 : 0) + (ctx.splitAces ? 1 : 0) + '|' + key(n);
+      const m = this.bsMemo.get(k); if (m !== undefined) return m;
+      let v;
+      if (best(h, a) > 21) v = -1;
+      else if (ctx.splitAces && !this.r.hitSplitAces) v = this.stand(h, a, n, u).ev;
+      else {
+        const c = this.bsChoice(T, h, a, nc, ctx, u, null);
+        if (c === 'STAND') v = this.stand(h, a, n, u).ev;
+        else if (c === 'DOUBLE') v = this.double(h, a, n, u).ev;
+        else if (c === 'SURRENDER') v = -0.5;
+        else { const P = this.drawProbs(n, u); v = 0; for (let i = 1; i <= 10; i++) { if (!n[i] || P[i] <= 0) continue; n[i]--; v += P[i] * this.evalBS(T, h + i, a || i === 1, nc + 1, n, u, ctx); n[i]++; } }
+      }
+      this.bsMemo.set(k, v); return v;
+    }
+    splitSlotBS(T, c, n, u, m) {
+      const P = this.drawProbs(n, u); let v = 0; const ctx = { afterSplit: true, splitAces: c === 1 };
+      for (let i = 1; i <= 10; i++) {
+        if (!n[i] || P[i] <= 0) continue; n[i]--;
+        let x;
+        if (i === c && m < this.r.maxHands && (c !== 1 || this.r.rsa) && pick(T.pair[c] && T.pair[c][u], ['STAND', 'HIT', 'SPLIT'].concat(this.r.das ? ['DOUBLE'] : [])) === 'SPLIT')
+          x = 2 * this.splitSlotBS(T, c, n, u, m + 1);
+        else x = this.evalBS(T, c + i, c === 1 || i === 1, 2, n, u, ctx);
+        n[i]++; v += P[i] * x;
+      }
+      return v;
+    }
+    preDealEVStrategy(T, n0) {
+      const r = this.r; const n = n0.slice(); const N = total(n); let E = 0; this.bsMemo = new Map();
+      for (let u = 1; u <= 10; u++) { if (!n[u]) continue; const pu = n[u] / N; n[u]--;
+        for (let c1 = 1; c1 <= 10; c1++) { if (!n[c1]) continue; const p1 = n[c1] / (N - 1); n[c1]--;
+          for (let c2 = 1; c2 <= 10; c2++) { if (!n[c2]) continue; const p2 = n[c2] / (N - 2); n[c2]--;
+            const pbj = this.dealerDist(u, n).pbj; const bj = (c1 === 1 && c2 === 10) || (c1 === 10 && c2 === 1);
+            let v;
+            if (bj) v = r.bjPay * (1 - pbj);
+            else {
+              const h = c1 + c2, a = c1 === 1 || c2 === 1, ctx = { afterSplit: false, splitAces: false };
+              const ch = this.bsChoice(this._T = T, h, a, 2, ctx, u, c1 === c2 ? c1 : null);
+              let ev;
+              if (ch === 'SPLIT') ev = 2 * this.splitSlotBS(T, c1, n, u, 2);
+              else if (ch === 'STAND') ev = this.stand(h, a, n, u).ev;
+              else if (ch === 'DOUBLE') ev = this.double(h, a, n, u).ev;
+              else if (ch === 'SURRENDER') ev = -0.5;
+              else ev = this.evalBS(T, h, a, 2, n, u, ctx);
+              v = this.cond(u) ? -pbj + (1 - pbj) * ev : ev;
+            }
+            E += pu * p1 * p2 * v; n[c2]++; }
+          n[c1]++; }
+        n[u]++; }
+      return E;
+    }
+
+    // EV della migliore azione (iniziale) per due carte; usato da BS e vantaggio pre-distribuzione
+    bestInitialEV(c1, c2, u, n) {
+      const h = c1 + c2, a = c1 === 1 || c2 === 1;
+      let b = this.bestSH(h, a, n, u).ev;
+      if (this.canDoubleTotal(h, a)) b = Math.max(b, this.double(h, a, n, u).ev);
+      if (c1 === c2 && this.r.maxHands >= 2) b = Math.max(b, this.split(c1, n, u, 1).ev);
+      if (this.r.surrender === 'late') b = Math.max(b, -0.5);
+      return b;
+    }
+
+    // Vantaggio del giocatore prima della distribuzione per il sabot n (negativo = vantaggio della casa)
+    preDealEV(n0, onProgress) {
+      const r = this.r; const n = n0.slice(); const N = total(n);
+      let E = 0, done = 0;
+      for (let u = 1; u <= 10; u++) {
+        if (!n[u]) continue;
+        const pu = n[u] / N; n[u]--;
+        for (let c1 = 1; c1 <= 10; c1++) {
+          if (!n[c1]) continue;
+          const p1 = n[c1] / (N - 1); n[c1]--;
+          for (let c2 = 1; c2 <= 10; c2++) {
+            if (!n[c2]) continue;
+            const p2 = n[c2] / (N - 2); n[c2]--;
+            const p = pu * p1 * p2;
+            const dd = this.dealerDist(u, n);
+            const pbj = dd.pbj;
+            const playerBJ = (c1 === 1 && c2 === 10) || (c1 === 10 && c2 === 1);
+            let v;
+            if (playerBJ) v = r.bjPay * (1 - pbj);
+            else {
+              const ev = this.bestInitialEV(c1, c2, u, n);
+              if (this.cond(u)) {
+                // US peek: blackjack del dealer perde solo la puntata iniziale
+                v = -pbj + (1 - pbj) * ev;
+                if (r.surrender === 'early') v = Math.max(v, -0.5);
+              } else {
+                v = ev;
+                if (r.surrender === 'early') v = Math.max(v, -0.5);
+              }
+            }
+            E += p * v;
+            n[c2]++;
+          }
+          n[c1]++;
+        }
+        n[u]++;
+        done++; if (onProgress) onProgress(done / 10);
+      }
+      return E;
+    }
+
+    /* Basic Strategy total-dependent derivata dal motore sul sabot pieno.
+     * Ritorna tabelle di EV medi per (tipo, totale, upcard) e azione. */
+    basicStrategy(onProgress) {
+      const r = this.r; const base = fullShoe(r.decks);
+      const T = { hard: {}, soft: {}, pair: {} };
+      const acc = (tab, tot, u, act, ev, w) => {
+        const row = tab[tot] || (tab[tot] = {}); const cell = row[u] || (row[u] = { w: 0 });
+        if (act === '_w') { cell.w += w; return; }
+        cell[act] = (cell[act] || 0) + ev * w;
+      };
+      for (let u = 1; u <= 10; u++) {
+        const n = base.slice(); n[u]--; const N = total(n);
+        for (let c1 = 1; c1 <= 10; c1++) for (let c2 = c1; c2 <= 10; c2++) {
+          const w = (c1 === c2 ? n[c1] * (n[c1] - 1) : 2 * n[c1] * n[c2]) / (N * (N - 1));
+          if (w <= 0) continue;
+          if ((c1 === 1 && c2 === 10)) continue;
+          const m = n.slice(); m[c1]--; m[c2]--;
+          const h = c1 + c2, a = c1 === 1 || c2 === 1;
+          const evs = {
+            S: this.stand(h, a, m, u).ev,
+            H: this.hit(h, a, m, u).ev,
+            D: this.canDoubleTotal(h, a) ? this.double(h, a, m, u).ev : null,
+            R: -0.5
+          };
+          if (c1 === c2) {
+            evs.P = this.split(c1, m, u, 1).ev;
+            const tab = T.pair; const tot = c1;
+            acc(tab, tot, u, '_w', 0, w);
+            for (const k of Object.keys(evs)) if (evs[k] !== null) acc(tab, tot, u, k, evs[k], w);
+          }
+          const tab = isSoft(h, a) ? T.soft : T.hard; const tot = best(h, a);
+          acc(tab, tot, u, '_w', 0, w);
+          for (const k of ['S', 'H', 'D', 'R']) if (evs[k] !== null) acc(tab, tot, u, k, evs[k], w);
+        }
+        if (onProgress) onProgress(u / 10);
+      }
+      for (const t of ['hard', 'soft', 'pair']) for (const tot of Object.keys(T[t])) for (const u of Object.keys(T[t][tot])) {
+        const c = T[t][tot][u]; for (const k of Object.keys(c)) if (k !== 'w') c[k] /= c.w; delete c.w;
+      }
+      return T;
+    }
+  }
+
+  function pick(cell, legal) {
+    if (!cell) return 'STAND';
+    const map = { STAND: 'S', HIT: 'H', DOUBLE: 'D', SPLIT: 'P', SURRENDER: 'R' };
+    let b = null, bv = -Infinity; for (const a of legal) { const v = cell[map[a]]; if (v !== undefined && v !== null && v > bv) { bv = v; b = a; } }
+    return b || 'STAND';
+  }
+  // Scelta da Basic Strategy dato un insieme di azioni legali
+  function bsDecide(T, cards, up, legal) {
+    const hv = handValue(cards);
+    let cell = null;
+    if (cards.length === 2 && cards[0] === cards[1] && legal.includes('SPLIT')) cell = T.pair[cards[0]] && T.pair[cards[0]][up];
+    if (!cell) {
+      if (hv.best >= 21) return 'STAND';
+      if (hv.soft) cell = T.soft[hv.best] && T.soft[hv.best][up];
+      else cell = T.hard[Math.max(5, hv.best)] && T.hard[Math.max(5, hv.best)][up];
+    }
+    if (!cell) return 'STAND';
+    const map = { STAND: 'S', HIT: 'H', DOUBLE: 'D', SPLIT: 'P', SURRENDER: 'R' };
+    let bestA = null, bestV = -Infinity;
+    for (const a of legal) { const v = cell[map[a]]; if (v !== undefined && v !== null && v > bestV) { bestV = v; bestA = a; } }
+    return bestA || 'STAND';
+  }
+
+  // Hi-Lo
+  const HILO = [0, -1, 1, 1, 1, 1, 1, 0, 0, 0, -1];
+  function hiLo(removedCounts, unobserved, granularity) {
+    let rc = 0; for (let i = 1; i <= 10; i++) rc += HILO[i] * removedCounts[i];
+    let decks = unobserved / 52;
+    if (granularity === 'half') decks = Math.max(0.5, Math.round(decks * 2) / 2);
+    else if (granularity === 'full') decks = Math.max(1, Math.round(decks));
+    return { rc, decks, tc: decks > 0 ? rc / decks : 0 };
+  }
+
+  const api = { Engine, defaultRules, fullShoe, total, handValue, best, isSoft, hiLo, HILO, bsDecide, evOf, wpl, OFF };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.BJ = api;
+})(typeof self !== 'undefined' ? self : this);
+</script>
+<script id="s-sim">/* Blackjack AI Analyzer — Simulation Engine (Monte Carlo, seed riproducibile) */
+(function (root) {
+  'use strict';
+  const BJ = (typeof module !== 'undefined' && module.exports) ? require('./engine.js') : root.BJ;
+
+  // PRNG xoshiro128** con inizializzazione splitmix32: stesso seed → stessa sequenza
+  function makeRng(seed) {
+    let s = seed >>> 0;
+    const sm = () => { s = (s + 0x9e3779b9) >>> 0; let z = s; z = Math.imul(z ^ (z >>> 16), 0x85ebca6b); z = Math.imul(z ^ (z >>> 13), 0xc2b2ae35); return (z ^ (z >>> 16)) >>> 0; };
+    let a = sm(), b = sm(), c = sm(), d = sm();
+    return function () {
+      const r = Math.imul(((Math.imul(b, 5) << 7) | (Math.imul(b, 5) >>> 25)), 9) >>> 0;
+      const t = b << 9;
+      c ^= a; d ^= b; b ^= c; a ^= d; c ^= t; d = (d << 11) | (d >>> 21);
+      return r / 4294967296;
+    };
+  }
+
+  function legalActions(rules, hand, nHands) {
+    const hv = BJ.handValue(hand.cards); const L = [];
+    if (hv.best >= 21) return ['STAND'];
+    if (hand.splitAces && !rules.hitSplitAces) {
+      if (hand.cards.length === 2 && hand.cards[1] === 1 && rules.rsa && nHands < rules.maxHands) return ['STAND', 'SPLIT'];
+      return ['STAND'];
+    }
+    L.push('STAND', 'HIT');
+    const two = hand.cards.length === 2;
+    if (two && (!hand.afterSplit || rules.das)) {
+      const r = rules.doubleOn; const soft = hv.soft;
+      if (r === 'any' || (!soft && ((r === '9-11' && hv.h >= 9 && hv.h <= 11) || (r === '10-11' && (hv.h === 10 || hv.h === 11))))) L.push('DOUBLE');
+    }
+    if (two && hand.cards[0] === hand.cards[1] && nHands < rules.maxHands && !(hand.afterSplit && hand.cards[0] === 1 && !rules.rsa)) L.push('SPLIT');
+    if (two && !hand.afterSplit && nHands === 1 && rules.surrender !== 'none') L.push('SURRENDER');
+    return L;
+  }
+
+  /* opts: { rules, hands, seed, strategy: 'basic'|'cd', bs (tabella BS), spread (1 = puntata fissa),
+   *         onProgress(frac) }  */
+  function simulate(opts) {
+    const rules = Object.assign(BJ.defaultRules(), opts.rules || {});
+    const rng = makeRng(opts.seed == null ? 12345 : opts.seed);
+    const nTot = rules.decks * 52;
+    const shoe = new Array(nTot); let pos = 0;
+    const seen = new Array(11).fill(0); let unobserved = nTot;
+    const engine = opts.strategy === 'cd' ? new BJ.Engine(rules) : null;
+    const bs = opts.bs; const spread = opts.spread || 1;
+    function shuffle() {
+      let k = 0; for (let v = 1; v <= 10; v++) { const cnt = v === 10 ? 16 * rules.decks : 4 * rules.decks; for (let j = 0; j < cnt; j++) shoe[k++] = v; }
+      for (let i = nTot - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); const t = shoe[i]; shoe[i] = shoe[j]; shoe[j] = t; }
+      pos = 0; seen.fill(0); unobserved = nTot;
+      pos++; // carta bruciata, mai osservata
+      shuffles++;
+    }
+    const see = c => { seen[c]++; unobserved--; };
+    const draw = () => shoe[pos++];
+    let shuffles = 0; shuffle();
+
+    const K = opts.kelly || null; let bank = K ? K.bankroll : 0, peak = bank, maxDD = 0, ruinedAt = null, played = 0;
+    const N = opts.hands; let sum = 0, sum2 = 0, sumBet = 0, wins = 0, pushes = 0, losses = 0;
+    const hist = {}; const byTC = {}; let sxy = 0, sx = 0, sy = 0, sxx = 0;
+    const actionsCount = {};
+    const decide = (hand, up, legal, nHands) => {
+      if (engine) {
+        const n = BJ.fullShoe(rules.decks); for (let i = 1; i <= 10; i++) n[i] -= seen[i];
+        const r = engine.analyze({ cards: hand.cards, up, shoe: n, afterSplit: hand.afterSplit, splitAces: hand.splitAces, hands: nHands });
+        let b = null, bv = -Infinity; for (const a of legal) if (r.actions[a] && r.actions[a].ev > bv) { bv = r.actions[a].ev; b = a; }
+        return b || 'STAND';
+      }
+      return BJ.bsDecide(bs, hand.cards, up, legal);
+    };
+
+    for (let round = 0; round < N; round++) {
+      if (pos > rules.penetration * nTot || nTot - pos < 30) shuffle();
+      const hl = BJ.hiLo(seen, unobserved, 'exact'); const tc = hl.tc;
+      let bet = spread > 1 ? Math.max(1, Math.min(spread, Math.floor(tc))) : 1;
+      if (K) {
+        if (bank < K.minBet) { if (ruinedAt === null) ruinedAt = round; break; }
+        const edge = K.base + K.slope * tc;
+        bet = edge > 0 ? K.fraction * bank * edge / K.variance : K.minBet;
+        bet = Math.min(bank, Math.max(K.minBet, Math.min(K.maxBet || Infinity, bet)));
+      }
+      const p1 = draw(), up = draw(), p2 = draw(), hole = draw();
+      see(p1); see(up); see(p2);
+      const dealerBJ = (up === 1 && hole === 10) || (up === 10 && hole === 1);
+      const playerBJ = (p1 === 1 && p2 === 10) || (p1 === 10 && p2 === 1);
+      let net = 0;
+      // assicurazione: solo con strategia CD e EV positivo
+      if (up === 1 && engine && opts.insurance !== false) {
+        const n = BJ.fullShoe(rules.decks); for (let i = 1; i <= 10; i++) n[i] -= seen[i];
+        const p10 = n[10] / BJ.total(n);
+        if (3 * p10 - 1 > 0) net += dealerBJ ? bet : -bet / 2;
+      }
+      const peekNow = rules.peek === 'US' && (up === 1 || up === 10);
+      let resolved = false;
+      if (playerBJ || (peekNow && dealerBJ)) {
+        see(hole);
+        if (playerBJ && dealerBJ) net += 0; else if (playerBJ) net += rules.bjPay * bet; else net -= bet;
+        resolved = true;
+      }
+      if (!resolved) {
+        const hands = [{ cards: [p1, p2], bet, afterSplit: false, splitAces: false, state: 'play' }];
+        for (let hi = 0; hi < hands.length; hi++) {
+          const hand = hands[hi];
+          if (hand.cards.length === 1) { const c = draw(); see(c); hand.cards.push(c); }
+          while (hand.state === 'play') {
+            const legal = legalActions(rules, hand, hands.length);
+            if (legal.length === 1) { hand.state = 'stand'; break; }
+            const a = decide(hand, up, legal, hands.length);
+            actionsCount[a] = (actionsCount[a] || 0) + 1;
+            if (a === 'STAND') hand.state = 'stand';
+            else if (a === 'HIT') { const c = draw(); see(c); hand.cards.push(c); if (BJ.handValue(hand.cards).best > 21) hand.state = 'bust'; }
+            else if (a === 'DOUBLE') { hand.bet *= 2; const c = draw(); see(c); hand.cards.push(c); hand.state = BJ.handValue(hand.cards).best > 21 ? 'bust' : 'stand'; }
+            else if (a === 'SURRENDER') hand.state = 'surr';
+            else if (a === 'SPLIT') {
+              const c = hand.cards[1]; hand.cards = [hand.cards[0]]; hand.afterSplit = true; hand.splitAces = hand.cards[0] === 1;
+              hands.splice(hi + 1, 0, { cards: [c], bet: hand.bet, afterSplit: true, splitAces: c === 1, state: 'play' });
+              const d = draw(); see(d); hand.cards.push(d);
+            }
+          }
+        }
+        see(hole);
+        const live = hands.some(h => h.state === 'stand');
+        let dh = up + hole, da = up === 1 || hole === 1;
+        if (live && !dealerBJ) {
+          while (true) {
+            const b = BJ.best(dh, da), soft = BJ.isSoft(dh, da);
+            if (b > 21 || b >= 18 || (b === 17 && !(soft && rules.h17))) break;
+            const c = draw(); see(c); dh += c; if (c === 1) da = true;
+          }
+        }
+        const db = BJ.best(dh, da);
+        for (const h of hands) {
+          if (h.state === 'surr') { net -= h.bet / 2; continue; }
+          if (h.state === 'bust') { net -= h.bet; continue; }
+          if (dealerBJ) { net -= h.bet; continue; } // ENHC: perse tutte le puntate
+          const pb = BJ.handValue(h.cards).best;
+          if (db > 21 || pb > db) net += h.bet; else if (pb < db) net -= h.bet;
+        }
+      }
+      played++;
+      if (K) { bank += net; if (bank > peak) peak = bank; if (peak - bank > maxDD) maxDD = peak - bank; }
+      sum += net; sum2 += net * net; sumBet += bet;
+      if (net > 0) wins++; else if (net < 0) losses++; else pushes++;
+      const hk = Math.round(net * 2) / 2; hist[hk] = (hist[hk] || 0) + 1;
+      const tb = Math.max(-6, Math.min(6, Math.trunc(tc)));
+      const B = byTC[tb] || (byTC[tb] = { n: 0, s: 0, s2: 0 }); const flat = net / bet; B.n++; B.s += flat; B.s2 += flat * flat;
+      sx += tc; sy += flat; sxy += tc * flat; sxx += tc * tc;
+      if (opts.onProgress && (round & 8191) === 0) opts.onProgress(round / N);
+    }
+    const Np = played; const mean = sum / Np, varr = sum2 / Np - mean * mean, sd = Math.sqrt(Math.max(0, varr)), se = sd / Math.sqrt(Np);
+    const slope = (Np * sxy - sx * sy) / (Np * sxx - sx * sx), intercept = (sy - slope * sx) / Np;
+    const tcTable = Object.keys(byTC).map(Number).sort((a, b) => a - b).map(k => { const B = byTC[k]; const m = B.s / B.n; const s = Math.sqrt(Math.max(0, B.s2 / B.n - m * m)); return { tc: k, n: B.n, ev: m, ci95: 1.96 * s / Math.sqrt(B.n) }; });
+    return {
+      hands: Np, seed: opts.seed,
+      kelly: K ? { start: K.bankroll, final: bank, maxDrawdown: maxDD, ruinedAt, growthPerHand: bank > 0 ? Math.log(bank / K.bankroll) / Np : null, fraction: K.fraction } : null, strategy: opts.strategy || 'basic', spread, rules, shuffles,
+      evPerRound: mean, sd, se, ci95: [mean - 1.96 * se, mean + 1.96 * se],
+      evPerUnitBet: sum / sumBet, avgBet: sumBet / Np,
+      freq: { win: wins / Np, push: pushes / Np, lose: losses / Np },
+      hist, tcTable, hiloSlope: slope, hiloIntercept: intercept, actionsCount
+    };
+  }
+
+  const api = { simulate, makeRng, legalActions };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.BJSim = api;
+})(typeof self !== 'undefined' ? self : this);
+</script>
+<script id="s-vision">/* Blackjack AI Analyzer — Card Recognition + Card Tracking
+ * Lavora su oggetti tipo ImageData {data: RGBA, width, height}. Nessuna dipendenza esterna.
+ * Pipeline: maschera delle carte (Otsu) → componenti connesse → rettangolo di area minima
+ * → raddrizzamento prospettico → indice d'angolo → confronto con template calibrati (NCC).
+ */
+(function (root) {
+  'use strict';
+  const CW = 200, CH = 280;            // carta raddrizzata (proporzione 63×88 ≈ 0,716)
+  const GW = 24, GH = 32;              // glifo normalizzato
+  const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+  const SUITS = ['♠', '♥', '♦', '♣'];
+  const rankValue = r => r === 'A' ? 1 : (['10', 'J', 'Q', 'K'].includes(r) ? 10 : +r);
+
+  function gray(img, step) {
+    const w = Math.floor(img.width / step), h = Math.floor(img.height / step);
+    const g = new Uint8Array(w * h); const d = img.data;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = ((y * step) * img.width + x * step) * 4;
+      g[y * w + x] = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
+    }
+    return { g, w, h };
+  }
+  function otsu(arr) {
+    const hist = new Array(256).fill(0); for (let i = 0; i < arr.length; i++) hist[arr[i]]++;
+    const N = arr.length; let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
+    let sB = 0, wB = 0, best = 0, th = 128;
+    for (let t = 0; t < 256; t++) {
+      wB += hist[t]; if (!wB) continue; const wF = N - wB; if (!wF) break;
+      sB += t * hist[t]; const mB = sB / wB, mF = (sum - sB) / wF; const v = wB * wF * (mB - mF) * (mB - mF);
+      if (v > best) { best = v; th = t; }
+    }
+    return th;
+  }
+  // componenti connesse (4-connettività) dei pixel = 1
+  function components(mask, w, h, minArea) {
+    const lab = new Int32Array(w * h); const comps = []; let id = 0; const stack = [];
+    for (let p = 0; p < w * h; p++) {
+      if (!mask[p] || lab[p]) continue;
+      id++; lab[p] = id; stack.push(p); const pts = [];
+      while (stack.length) {
+        const q = stack.pop(); pts.push(q); const x = q % w, y = (q / w) | 0;
+        if (x > 0 && mask[q - 1] && !lab[q - 1]) { lab[q - 1] = id; stack.push(q - 1); }
+        if (x < w - 1 && mask[q + 1] && !lab[q + 1]) { lab[q + 1] = id; stack.push(q + 1); }
+        if (y > 0 && mask[q - w] && !lab[q - w]) { lab[q - w] = id; stack.push(q - w); }
+        if (y < h - 1 && mask[q + w] && !lab[q + w]) { lab[q + w] = id; stack.push(q + w); }
+      }
+      if (pts.length >= minArea) comps.push(pts);
+    }
+    return comps;
+  }
+  function hull(points) {
+    points.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lo = [], up = [];
+    for (const p of points) { while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+    for (let i = points.length - 1; i >= 0; i--) { const p = points[i]; while (up.length >= 2 && cross(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
+    up.pop(); lo.pop(); return lo.concat(up);
+  }
+  // rettangolo di area minima (rotating calipers semplificato)
+  function minAreaRect(H) {
+    let best = null;
+    for (let i = 0; i < H.length; i++) {
+      const p = H[i], q = H[(i + 1) % H.length];
+      const ex = q[0] - p[0], ey = q[1] - p[1]; const len = Math.hypot(ex, ey); if (len < 1e-9) continue;
+      const ux = ex / len, uy = ey / len, vx = -uy, vy = ux;
+      let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+      for (const r of H) { const a = r[0] * ux + r[1] * uy, b = r[0] * vx + r[1] * vy; if (a < a0) a0 = a; if (a > a1) a1 = a; if (b < b0) b0 = b; if (b > b1) b1 = b; }
+      const area = (a1 - a0) * (b1 - b0);
+      if (!best || area < best.area) best = { area, ux, uy, vx, vy, a0, a1, b0, b1 };
+    }
+    const { ux, uy, vx, vy, a0, a1, b0, b1 } = best;
+    const P = (a, b) => [a * ux + b * vx, a * uy + b * vy];
+    return { corners: [P(a0, b0), P(a1, b0), P(a1, b1), P(a0, b1)], w: a1 - a0, h: b1 - b0, area: best.area };
+  }
+  // ordina gli angoli in senso orario partendo da quello che rende la carta verticale
+  function orient(c, w, h) {
+    // c: 4 angoli consecutivi; lati c0-c1 di lunghezza w, c1-c2 di lunghezza h
+    let pts = c.slice();
+    const cross = (pts[1][0] - pts[0][0]) * (pts[2][1] - pts[1][1]) - (pts[1][1] - pts[0][1]) * (pts[2][0] - pts[1][0]);
+    if (cross < 0) pts = [pts[0], pts[3], pts[2], pts[1]]; // orario in coordinate immagine
+    const d01 = Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]);
+    const d12 = Math.hypot(pts[2][0] - pts[1][0], pts[2][1] - pts[1][1]);
+    if (d01 > d12) pts = [pts[1], pts[2], pts[3], pts[0]]; // lato superiore = lato corto
+    return pts; // TL, TR, BR, BL
+  }
+  // campionamento bilineare del quadrilatero (piano: interpolazione bilineare degli angoli)
+  function warp(img, q, W, Hh) {
+    const out = new Uint8Array(W * Hh); const red = new Int16Array(W * Hh); const d = img.data, iw = img.width, ih = img.height;
+    for (let y = 0; y < Hh; y++) {
+      const v = (y + 0.5) / Hh;
+      const lx = q[0][0] + (q[3][0] - q[0][0]) * v, ly = q[0][1] + (q[3][1] - q[0][1]) * v;
+      const rx = q[1][0] + (q[2][0] - q[1][0]) * v, ry = q[1][1] + (q[2][1] - q[1][1]) * v;
+      for (let x = 0; x < W; x++) {
+        const u = (x + 0.5) / W; const sx = lx + (rx - lx) * u, sy = ly + (ry - ly) * u;
+        const x0 = Math.max(0, Math.min(iw - 2, Math.floor(sx))), y0 = Math.max(0, Math.min(ih - 2, Math.floor(sy)));
+        const fx = Math.min(1, Math.max(0, sx - x0)), fy = Math.min(1, Math.max(0, sy - y0));
+        const g = (xx, yy) => { const i = (yy * iw + xx) * 4; return (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8; };
+        out[y * W + x] = (g(x0, y0) * (1 - fx) * (1 - fy) + g(x0 + 1, y0) * fx * (1 - fy) + g(x0, y0 + 1) * (1 - fx) * fy + g(x0 + 1, y0 + 1) * fx * fy) | 0;
+        const ni = (Math.round(sy) * iw + Math.round(sx)) * 4; if (ni >= 0 && ni < d.length) red[y * W + x] = d[ni] - Math.max(d[ni + 1], d[ni + 2]);
+      }
+    }
+    // la mappa del rosso serve per distinguere i semi rossi da quelli neri
+    out.red = red;
+    return out;
+  }
+  function rot180(a, W, H) { const o = new Uint8Array(W * H); for (let i = 0; i < W * H; i++) o[W * H - 1 - i] = a[i]; if (a.red) { o.red = new Int16Array(W * H); for (let i = 0; i < W * H; i++) o.red[W * H - 1 - i] = a.red[i]; } return o; }
+
+  // glifi dell'indice: rango (blocco superiore) e seme (blocco successivo)
+  function cornerGlyphs(card) {
+    const cw = Math.round(CW * 0.30), ch = Math.round(CH * 0.32), ox = 5, oy = 5;
+    const crop = new Uint8Array(cw * ch);
+    for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) crop[y * cw + x] = card[(y + oy) * CW + x + ox];
+    const th = Math.min(otsu(crop), 170);
+    const ink = new Uint8Array(cw * ch); let total = 0;
+    for (let i = 0; i < ink.length; i++) { ink[i] = crop[i] < th ? 1 : 0; total += ink[i]; }
+    // elimina l'inchiostro che tocca il bordo del ritaglio (angolo arrotondato, sfondo, figure)
+    const stack = [];
+    for (let x = 0; x < cw; x++) { stack.push(x); }
+    for (let y = 0; y < ch; y++) { stack.push(y * cw); stack.push(y * cw + cw - 1); }
+    while (stack.length) {
+      const q = stack.pop(); if (!ink[q]) continue; ink[q] = 0; total--;
+      const x = q % cw, y = (q / cw) | 0;
+      if (x > 0) stack.push(q - 1); if (x < cw - 1) stack.push(q + 1); if (y > 0) stack.push(q - cw); if (y < ch - 1) stack.push(q + cw);
+    }
+    if (total < 15) return null;
+    let rs = 0, rn = 0; if (card.red) for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) if (ink[y * cw + x]) { rs += card.red[(y + oy) * CW + x + ox]; rn++; }
+    const isRed = rn ? rs / rn > 40 : null;
+    const rows = new Array(ch).fill(0); for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) rows[y] += ink[y * cw + x];
+    const blocks = []; let inB = false, s = 0;
+    for (let y = 0; y < ch; y++) {
+      const on = rows[y] > 0;
+      if (on && !inB) { inB = true; s = y; } else if (!on && inB) { inB = false; if (y - s >= 3) blocks.push([s, y]); }
+    }
+    if (inB && ch - s >= 3) blocks.push([s, ch]);
+    if (!blocks.length) return null;
+    const norm = (y0, y1) => {
+      let x0 = cw, x1 = -1;
+      for (let y = y0; y < y1; y++) for (let x = 0; x < cw; x++) if (ink[y * cw + x]) { if (x < x0) x0 = x; if (x > x1) x1 = x; }
+      if (x1 < 0) return null;
+      const g = new Float32Array(GW * GH); const bw = x1 - x0 + 1, bh = y1 - y0;
+      for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {
+        const sx = x0 + Math.floor((x + 0.5) * bw / GW), sy = y0 + Math.floor((y + 0.5) * bh / GH);
+        g[y * GW + x] = ink[sy * cw + sx];
+      }
+      // sfocatura 3×3: rende il confronto tollerante a spostamenti di un pixel
+      const b = new Float32Array(GW * GH);
+      for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) { let sm = 0, c = 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const yy = y + dy, xx = x + dx; if (yy >= 0 && yy < GH && xx >= 0 && xx < GW) { sm += g[yy * GW + xx]; c++; } } b[y * GW + x] = sm / c; }
+      return { g: b, aspect: bw / bh };
+    };
+    return { rank: norm(blocks[0][0], blocks[0][1]), suit: blocks[1] ? norm(blocks[1][0], blocks[1][1]) : null, isRed };
+  }
+  function ncc(a, b) {
+    let ma = 0, mb = 0; const n = a.length; for (let i = 0; i < n; i++) { ma += a[i]; mb += b[i]; } ma /= n; mb /= n;
+    let s = 0, sa = 0, sb = 0; for (let i = 0; i < n; i++) { const x = a[i] - ma, y = b[i] - mb; s += x * y; sa += x * x; sb += y * y; }
+    return sa && sb ? s / Math.sqrt(sa * sb) : 0;
+  }
+  function score(gl, t) { return ncc(gl.g, t.g) - 0.6 * Math.abs(Math.log((gl.aspect + 1e-6) / (t.aspect + 1e-6))); }
+
+  class Recognizer {
+    constructor(templates) { this.t = templates || { rank: [], suit: [] }; this.minConf = 0.6; }
+    calibrated() { const have = new Set(this.t.rank.map(x => x.label)); return RANKS.filter(r => !have.has(r)); }
+    addTemplate(cardGray, rank, suit) {
+      const g = cornerGlyphs(cardGray); if (!g || !g.rank) return false;
+      this.t.rank.push({ label: rank, g: Array.from(g.rank.g), aspect: g.rank.aspect });
+      if (suit && g.suit) this.t.suit.push({ label: suit, g: Array.from(g.suit.g), aspect: g.suit.aspect });
+      return true;
+    }
+    classify(cardGray) {
+      const out = [];
+      for (const c of [cardGray, rot180(cardGray, CW, CH)]) {
+        const g = cornerGlyphs(c); if (!g || !g.rank) continue;
+        const scores = {};
+        for (const t of this.t.rank) { const s = score(g.rank, t); if (scores[t.label] === undefined || s > scores[t.label]) scores[t.label] = s; }
+        const ranked = Object.entries(scores).sort((a, b) => b[1] - a[1]);
+        if (!ranked.length) continue;
+        const [lab, s1] = ranked[0];
+        const v = rankValue(lab);
+        const second = ranked.find(([l]) => rankValue(l) !== v);
+        const s2 = second ? second[1] : -1;
+        // confidenza: qualità della corrispondenza × margine rispetto al miglior valore diverso
+        const conf = Math.max(0, Math.min(1, (s1 - 0.35) / 0.45)) * Math.max(0, Math.min(1, (s1 - s2) / 0.25));
+        let suit = null, suitConf = 0;
+        if (g.suit && this.t.suit.length) {
+          const allowed = g.isRed === null ? SUITS : g.isRed ? ['♥', '♦'] : ['♠', '♣'];
+          const ss = {}; for (const t of this.t.suit) { if (!allowed.includes(t.label)) continue; const s = score(g.suit, t); if (ss[t.label] === undefined || s > ss[t.label]) ss[t.label] = s; }
+          const sr = Object.entries(ss).sort((a, b) => b[1] - a[1]); if (!sr.length) { out.push({ rank: lab, value: v, score: s1, conf, suit: null, suitConf: 0 }); continue; } suit = sr[0][0];
+          suitConf = Math.max(0, Math.min(1, (sr[0][1] - (sr[1] ? sr[1][1] : -1)) / 0.3));
+        }
+        out.push({ rank: lab, value: v, score: s1, conf, suit, suitConf });
+      }
+      if (!out.length) return null;
+      out.sort((a, b) => b.conf - a.conf);
+      return out[0];
+    }
+    /* Rileva tutte le carte nel fotogramma. Ritorna detection con bbox, centro, angoli, label e confidenza. */
+    detect(img, opts) {
+      opts = opts || {};
+      const step = Math.max(1, Math.round(Math.max(img.width, img.height) / 480));
+      const { g, w, h } = gray(img, step);
+      const th = Math.max(opts.minWhite || 110, otsu(g));
+      const mask = new Uint8Array(w * h); for (let i = 0; i < g.length; i++) mask[i] = g[i] > th ? 1 : 0;
+      const minArea = Math.max(40, w * h * 0.004);
+      const comps = components(mask, w, h, minArea);
+      const dets = [];
+      for (const pts of comps) {
+        if (pts.length > w * h * 0.5) continue;
+        // punti di bordo per l'involucro convesso
+        const bset = []; for (const p of pts) { const x = p % w, y = (p / w) | 0; if (x === 0 || y === 0 || x === w - 1 || y === h - 1 || !mask[p - 1] || !mask[p + 1] || !mask[p - w] || !mask[p + w]) bset.push([x, y]); }
+        if (bset.length < 8) continue;
+        const H = hull(bset); if (H.length < 4) continue;
+        const R = minAreaRect(H);
+        const fill = pts.length / R.area; const short = Math.min(R.w, R.h), long = Math.max(R.w, R.h); const ratio = short / long;
+        const corners = orient(R.corners, R.w, R.h).map(p => [p[0] * step, p[1] * step]);
+        const cx = corners.reduce((s, p) => s + p[0], 0) / 4, cy = corners.reduce((s, p) => s + p[1], 0) / 4;
+        const base = { cx, cy, corners, size: long * step, ratio, fill };
+        if (ratio < 0.55 || ratio > 0.86 || fill < 0.8) { dets.push(Object.assign(base, { kind: 'group', conf: 0 })); continue; }
+        const card = warp(img, corners, CW, CH);
+        const c = this.classify(card);
+        if (!c) { dets.push(Object.assign(base, { kind: 'unknown', conf: 0, card })); continue; }
+        dets.push(Object.assign(base, { kind: 'card', card }, c));
+      }
+      return dets;
+    }
+  }
+
+  /* Tracker: associa le detection tra fotogrammi, registra ogni carta una sola volta. */
+  class Tracker {
+    constructor(o) { o = o || {}; this.K = o.stableFrames || 5; this.M = o.maxMissed || 15; this.minConf = o.minConf || 0.6; this.tracks = []; this.nextId = 1; this.lost = []; }
+    resetHand() { this.lost = []; for (const t of this.tracks) t.handLocked = true; }
+    update(dets, now) {
+      const events = []; const used = new Set();
+      for (const t of this.tracks) t.matched = false;
+      const pairs = [];
+      dets.forEach((d, i) => this.tracks.forEach((t, j) => { const dist = Math.hypot(d.cx - t.cx, d.cy - t.cy); if (dist < 0.6 * Math.max(d.size, t.size)) pairs.push([dist, i, j]); }));
+      pairs.sort((a, b) => a[0] - b[0]);
+      for (const [, i, j] of pairs) {
+        const t = this.tracks[j]; if (used.has(i) || t.matched) continue;
+        used.add(i); t.matched = true; const d = dets[i];
+        t.cx = d.cx; t.cy = d.cy; t.size = d.size; t.missed = 0; t.frames++; t.last = d;
+        if (d.kind === 'card') { t.votes[d.rank] = (t.votes[d.rank] || 0) + 1; if (d.suit) t.suits[d.suit] = (t.suits[d.suit] || 0) + 1; t.confSum += d.conf; t.n++; }
+      }
+      dets.forEach((d, i) => { if (!used.has(i)) this.tracks.push({ id: this.nextId++, cx: d.cx, cy: d.cy, size: d.size, missed: 0, frames: 1, votes: d.kind === 'card' ? { [d.rank]: 1 } : {}, suits: d.kind === 'card' && d.suit ? { [d.suit]: 1 } : {}, confSum: d.kind === 'card' ? d.conf : 0, n: d.kind === 'card' ? 1 : 0, registered: null, last: d, handLocked: false }); });
+      for (const t of this.tracks) {
+        if (!t.matched && t.frames > 0 && t.missed === 0 && !t.isNew) {}
+        if (!t.matched) t.missed++;
+        if (!t.registered && !t.handLocked && t.frames >= this.K && t.n >= Math.ceil(this.K * 0.6)) {
+          const [lab, cnt] = Object.entries(t.votes).sort((a, b) => b[1] - a[1])[0];
+          const agree = cnt / t.n, conf = (t.confSum / t.n) * agree;
+          const rank = lab; const se = Object.entries(t.suits).sort((a, b) => b[1] - a[1])[0]; const suitN = Object.values(t.suits).reduce((a, b) => a + b, 0); const suit = se && se[1] / suitN >= 0.7 ? se[0] : null;
+          // ricollegamento: stessa carta persa da poco nella stessa posizione → non è nuova
+          const li = this.lost.findIndex(l => l.rank === rank && Math.hypot(l.cx - t.cx, l.cy - t.cy) < 0.6 * t.size);
+          if (li >= 0) { t.registered = this.lost[li].uid; this.lost.splice(li, 1); events.push({ type: 'reattach', uid: t.registered, trackId: t.id }); continue; }
+          t.registered = 'pending';
+          events.push({ type: conf >= this.minConf ? 'card' : 'pending', trackId: t.id, rank, suit, value: rankValue(rank), conf, cx: t.cx, cy: t.cy, size: t.size, corners: t.last.corners });
+        }
+      }
+      const keep = [];
+      for (const t of this.tracks) {
+        if (t.missed > this.M) { if (t.registered && t.registered !== 'pending' && !t.handLocked) this.lost.push({ uid: t.registered, rank: t.lastRank, cx: t.cx, cy: t.cy }); events.push({ type: 'gone', trackId: t.id }); }
+        else keep.push(t);
+      }
+      this.tracks = keep;
+      return events;
+    }
+    bind(trackId, uid, rank) { const t = this.tracks.find(x => x.id === trackId); if (t) { t.registered = uid; t.lastRank = rank; } }
+    visibleCount() { return this.tracks.filter(t => t.missed === 0).length; }
+  }
+
+  const api = { Recognizer, Tracker, RANKS, SUITS, rankValue, warp, cornerGlyphs, CW, CH, orient, minAreaRect, hull };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.BJVision = api;
+})(typeof self !== 'undefined' ? self : this);
+</script>
+<script id="s-tests" type="application/json">{"date": "2026-12-09T03:13:53.214Z", "fails": 0, "results": [{"name": "Bust dealer vs Wizard of Odds 1 mazzi S17", "ok": true, "detail": "errore max 4.60e-7"}, {"name": "Bust dealer vs Wizard of Odds 1 mazzi H17", "ok": true, "detail": "errore max 4.60e-7"}, {"name": "Bust dealer vs Wizard of Odds 8 mazzi S17", "ok": true, "detail": "errore max 4.78e-7"}, {"name": "Bust dealer vs Wizard of Odds 8 mazzi H17", "ok": true, "detail": "errore max 4.19e-7"}, {"name": "Somma probabilità dealer = 1 (ENHC, sabot parziale)", "ok": true, "detail": "scarto 2.22e-16"}, {"name": "Dealer: motore = enumeratore indipendente (sabot di 21 carte)", "ok": true, "detail": "scarto 0.00e+0"}, {"name": "Hit ottimo: motore = enumeratore indipendente (ENHC, sabot di 25 carte)", "ok": true, "detail": "scarto 1.67e-16"}, {"name": "Basic Strategy 6 mazzi S17 DAS = tabella pubblicata (280 celle)", "ok": true, "detail": "0 differenze, calcolo 14150 ms"}, {"name": "House edge 6 mazzi S17 DAS 3:2 entro 0,35–0,45%", "ok": true, "detail": "EV giocatore -0.4022%"}, {"name": "Blackjack 6:5 costa ≈ 1,36–1,40 punti (0,3 × P(blackjack netto))", "ok": true, "detail": "differenza -1.3597 punti"}, {"name": "Late surrender presente e = -0,5; 16 vs 10 preferisce surrender", "ok": true, "detail": "best SURRENDER, EV hit -0.5347"}, {"name": "Blackjack naturale pagato 3:2 con dealer 6", "ok": true}, {"name": "A,A vs 6: split migliore", "ok": true, "detail": "EV split 0.6824"}, {"name": "Assicurazione positiva con sabot ricco di dieci", "ok": true, "detail": "EV 0.2308"}, {"name": "Hi-Lo: RC e TC", "ok": true}, {"name": "Hi-Lo: RC +6 con 2 mazzi residui → TC +3", "ok": true}], "mc": {"{\"decks\":6}": {"optimalCD": -0.004022272663306311, "basicExact": -0.004052859163883709, "sim": -0.0042836625, "se": 0.00018245091764537566, "z": -1.2650160333251732, "sd": 1.1539209218943844, "seed": 101, "hands": 40000000}, "{\"decks\":1,\"das\":true}": {"optimalCD": 0.0018311132563298624, "basicExact": 0.0014406567438998794, "sim": 0.0014087, "se": 0.00018373379030980596, "z": -0.1739295958897657, "sd": 1.1620345210295218, "seed": 102, "hands": 40000000}, "{\"decks\":6,\"h17\":true}": {"optimalCD": -0.006147582319088305, "basicExact": -0.0061751758868480115, "sim": -0.0061005, "se": 0.00018343386896915669, "z": 0.4070997753450195, "sd": 1.1601376519188358, "seed": 103, "hands": 40000000}, "{\"decks\":6,\"peek\":\"ENHC\"}": {"optimalCD": -0.0051343693647850856, "basicExact": -0.005170236964449812, "sim": -0.0050267, "se": 0.00017946237121518747, "z": 0.7998164934402926, "sd": 1.1350196946692643, "seed": 104, "hands": 40000000}, "{\"decks\":2,\"surrender\":\"late\"}": {"optimalCD": -0.00127062350851323, "basicExact": -0.0014409701554939838, "sim": -0.0014382375, "se": 0.00018111550356215321, "z": 0.015087915944457311, "sd": 1.1454750216494873, "seed": 105, "hands": 40000000}}, "vision": {"suitAccuracy": 0.8347676419965576, "total": 581, "missed": 0, "accepted": 581, "correct": 581, "lowconf": 0, "accuracyAccepted": 1, "coverage": 1, "wrongAccepted": []}, "advanced": [{"name": "Pescate condizionate alla carta coperta = enumerazione esplicita (peek USA, upcard A e 10)", "ok": true, "detail": "scarto 2.08e-16"}, {"name": "Split senza resplit: EV del motore = enumerazione completa di entrambe le mani (stessa strategia)", "ok": true, "detail": "motore 0.8319723985 vs enumerazione 0.8319723985"}], "resplit": {"trials": 1000000, "res": [{"pair": 8, "up": 10, "rules": {"maxHands": 2}, "exact": -0.483199099502552, "mc": -0.480866, "se": 0.001707761075222175, "diff": -0.002333099502552005, "z": -1.3661744235788227}, {"pair": 8, "up": 10, "rules": {"maxHands": 4}, "exact": -0.47479808381934707, "mc": -0.475283, "se": 0.0018749333507917022, "diff": 0.00048491618065293896, "z": 0.25863115638120154}, {"pair": 8, "up": 6, "rules": {"maxHands": 4}, "exact": 0.4065958946749296, "mc": 0.406753, "se": 0.002277852277253949, "diff": -0.00015710532507035024, "z": -0.0689708137086693}, {"pair": 2, "up": 4, "rules": {"maxHands": 4}, "exact": 0.06980552970857218, "mc": 0.070758, "se": 0.002392573782652481, "diff": -0.0009524702914278232, "z": -0.3980944279895458}, {"pair": 6, "up": 6, "rules": {"maxHands": 4}, "exact": 0.15884974724612122, "mc": 0.161593, "se": 0.0026953424091107608, "diff": -0.0027432527538787665, "z": -1.0177752350150615}, {"pair": 3, "up": 7, "rules": {"maxHands": 4}, "exact": -0.05098344952179821, "mc": -0.0495, "se": 0.001867285663737608, "diff": -0.0014834495217982066, "z": -0.7944416596809805}, {"pair": 1, "up": 6, "rules": {"maxHands": 4, "rsa": true}, "exact": 0.8165824732277231, "mc": 0.815665, "se": 0.0016248764900062404, "diff": 0.0009174732277231756, "z": 0.5646418256194057}]}}</script>
+<script>
+{
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const LAB = ['', 'A', '2', '3', '4', '5', '6', '7', '8', '9', '10'];
+const NAMES = { STAND: 'STAND', HIT: 'HIT', DOUBLE: 'DOUBLE', SPLIT: 'SPLIT', SURRENDER: 'SURRENDER' };
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const f4 = x => (x >= 0 ? '+' : '−') + Math.abs(x).toLocaleString('it-IT', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+const pct = (x, d = 1) => (x * 100).toLocaleString('it-IT', { minimumFractionDigits: d, maximumFractionDigits: d }) + '%';
+const store = { get(k, d) { try { const v = localStorage.getItem('bjai.' + k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem('bjai.' + k, JSON.stringify(v)); } catch (e) { } } };
+
+// ---------- worker ----------
+const SRC = ['s-engine', 's-sim', 's-vision'].map(id => document.getElementById(id).textContent).join('\n');
+const WCODE = `
+let E=null,K='';const R=new BJVision.Recognizer();
+function eng(r){const k=JSON.stringify(r);if(k!==K){E=new BJ.Engine(r);K=k;}return E;}
+onmessage=e=>{const m=e.data;try{
+if(m.type==='analyze'){postMessage({id:m.id,ok:true,res:m.qs.map(q=>eng(m.rules).analyze(q))});}
+else if(m.type==='bs'){postMessage({id:m.id,ok:true,res:new BJ.Engine(m.rules).basicStrategy(p=>postMessage({id:m.id,progress:p}))});}
+else if(m.type==='predeal'){postMessage({id:m.id,ok:true,res:new BJ.Engine(m.rules).preDealEV(m.shoe,p=>postMessage({id:m.id,progress:p}))});}
+else if(m.type==='predealbs'){postMessage({id:m.id,ok:true,res:new BJ.Engine(m.rules).preDealEVStrategy(m.T,m.shoe)});}
+else if(m.type==='sim'){const o=Object.assign({},m.opts,{onProgress:p=>postMessage({id:m.id,progress:p})});postMessage({id:m.id,ok:true,res:BJSim.simulate(o)});}
+else if(m.type==='detect'||m.type==='calib'){if(m.templates)R.t=m.templates;const img={data:new Uint8ClampedArray(m.buf),width:m.w,height:m.h};const d=R.detect(img);
+ if(m.type==='calib'){const c=d.filter(x=>x.card).sort((a,b)=>b.size-a.size)[0];const ok=c?R.addTemplate(c.card,m.rank,m.suit):false;postMessage({id:m.id,ok:true,res:{ok,n:d.length,templates:R.t}});}
+ else postMessage({id:m.id,ok:true,res:d.map(x=>({kind:x.kind,cx:x.cx,cy:x.cy,size:x.size,corners:x.corners,rank:x.rank,suit:x.suit,value:x.value,conf:x.conf}))});}
+}catch(err){postMessage({id:m.id,ok:false,err:String(err&&err.message||err)});}};`;
+function mkWorker() {
+  const w = new Worker(URL.createObjectURL(new Blob([SRC, WCODE], { type: 'text/javascript' })));
+  const pend = new Map(); let seq = 0;
+  w.onmessage = e => { const m = e.data, p = pend.get(m.id); if (!p) return; if (m.progress !== undefined) { p.prog && p.prog(m.progress); return; } pend.delete(m.id); m.ok ? p.res(m.res) : p.rej(new Error(m.err)); };
+  return { call(msg, prog, transfer) { return new Promise((res, rej) => { const id = ++seq; pend.set(id, { res, rej, prog }); w.postMessage(Object.assign({ id }, msg), transfer || []); }); }, terminate() { w.terminate(); } };
+}
+const wA = mkWorker(), wH = mkWorker(), wV = mkWorker(); let wS = mkWorker();
+
+// ---------- stato ----------
+let rules = Object.assign(BJ.defaultRules(), store.get('rules', {}));
+let events = store.get('events', []);
+let templates = store.get('templates', { rank: [], suit: [] });
+let decisions = store.get('decisions', []);
+let sims = store.get('sims', []);
+let hiloPoints = store.get('hilo', []);
+let uidSeq = events.reduce((m, e) => Math.max(m, e.uid || 0), 0);
+let bsTable = null, exactBase = store.get('exact2.' + JSON.stringify(rules), null), bsExact = store.get('bsexact2.' + JSON.stringify(rules), null);
+let target = 'player', state = null, lastAnalysis = null;
+const save = () => { store.set('events', events); };
+function push(e) { e.ts = Date.now(); events.push(e); save(); refresh(); }
+function addCard(value, owner, extra) {
+  const uid = ++uidSeq; push(Object.assign({ t: 'card', uid, value, rank: LAB[value], owner, source: 'manual', conf: 1 }, extra || {})); return uid;
+}
+
+function replay() {
+  const st = { removed: new Array(11).fill(0), suitCount: {}, unobs: rules.decks * 52, cards: {}, round: null, roundNo: 0, pending: [] };
+  const newRound = () => { st.roundNo++; st.round = { dealer: [], hands: [{ cards: [], afterSplit: false, splitAces: false }], others: [], seen: [], active: 0 }; };
+  let epoch = 0; newRound();
+  for (const e of events) {
+    if (e.t === 'shuffle') { epoch++; newRound(); }
+    else if (e.t === 'round') newRound();
+    else if (e.t === 'card') {
+      const c = Object.assign({}, e, { epoch, deleted: false });
+      st.cards[e.uid] = c; const R = st.round;
+      if (e.owner === 'dealer') R.dealer.push(e.uid);
+      else if (e.owner === 'player') R.hands[R.active].cards.push(e.uid);
+      else if (e.owner === 'other') R.others.push(e.uid);
+      else R.seen.push(e.uid);
+    }
+    else if (e.t === 'fix') { const c = st.cards[e.uid]; if (c) { c.value = e.value; c.rank = e.rank; c.suit = e.suit || c.suit; c.pending = false; } }
+    else if (e.t === 'del') { const c = st.cards[e.uid]; if (c) c.deleted = true; }
+    else if (e.t === 'split') {
+      const R = st.round, H = R.hands[R.active]; const live = H.cards.filter(u => !st.cards[u].deleted);
+      if (live.length === 2 && st.cards[live[0]].value === st.cards[live[1]].value) {
+        const ace = st.cards[live[0]].value === 1;
+        H.cards = [live[0]]; H.afterSplit = true; H.splitAces = ace;
+        R.hands.splice(R.active + 1, 0, { cards: [live[1]], afterSplit: true, splitAces: ace });
+      }
+    }
+    else if (e.t === 'next') { const R = st.round; R.active = Math.min(R.active + 1, R.hands.length - 1); }
+  }
+  for (const u in st.cards) {
+    const c = st.cards[u]; if (c.deleted || c.epoch !== epoch) continue;
+    if (c.pending) { st.pending.push(c); continue; }
+    st.removed[c.value]++; st.unobs--;
+    if (c.suit) { const k = c.rank + c.suit; st.suitCount[k] = (st.suitCount[k] || 0) + 1; }
+  }
+  const R = st.round, live = l => l.filter(u => !st.cards[u].deleted);
+  R.dealer = live(R.dealer); R.others = live(R.others); R.seen = live(R.seen); R.hands.forEach(h => h.cards = live(h.cards));
+  st.dupes = Object.entries(st.suitCount).filter(([, n]) => n > rules.decks).map(([k]) => k);
+  return st;
+}
+
+// ---------- analisi ----------
+let anaSeq = 0;
+function currentQuery(st) {
+  const R = st.round, H = R.hands[R.active];
+  const dc = R.dealer.map(u => st.cards[u]).filter(c => !c.pending);
+  const pc = H.cards.map(u => st.cards[u]);
+  if (!dc.length || pc.length < 2 || pc.some(c => c.pending)) return null;
+  const up = dc[0].value, cards = pc.map(c => c.value);
+  const shoe = BJ.fullShoe(rules.decks); for (let i = 1; i <= 10; i++) shoe[i] -= st.removed[i];
+  // il motore vuole il sabot senza upcard e senza carte del giocatore: già rimosse perché osservate.
+  // Le carte del dealer oltre l'upcard non devono pesare sulla decisione del giocatore: le reinseriamo.
+  dc.slice(1).forEach(c => shoe[c.value]++);
+  const hand = BJ.fullShoe(rules.decks); hand[up]--; cards.forEach(c => hand[c]--);
+  return { cd: { cards, up, shoe, afterSplit: H.afterSplit, splitAces: H.splitAces, hands: R.hands.length }, hand: { cards, up, shoe: hand, afterSplit: H.afterSplit, splitAces: H.splitAces, hands: R.hands.length }, sig: JSON.stringify([cards, up, shoe, H.afterSplit, R.hands.length, rules]) };
+}
+let lastSig = '';
+async function analyze(st) {
+  const q = currentQuery(st);
+  if (!q) { lastAnalysis = null; lastSig = ''; renderDecision(); return; }
+  if (q.sig === lastSig) return;
+  lastSig = q.sig; const id = ++anaSeq;
+  renderDecision('calc');
+  try {
+    const [cd, hd] = await wA.call({ type: 'analyze', rules, qs: [q.cd, q.hand] });
+    if (id !== anaSeq) return;
+    const legal = Object.keys(cd.actions || {});
+    const bs = bsTable && legal.length ? BJ.bsDecide(bsTable, q.cd.cards, q.cd.up, legal) : null;
+    lastAnalysis = { cd, hd, bs, q: q.cd };
+    if (cd.best && cd.actions[cd.best]) {
+      const hl = BJ.hiLo(state.removed, state.unobs, 'exact');
+      decisions.push({ ts: Date.now(), cards: q.cd.cards, up: q.cd.up, best: cd.best, ev: cd.actions[cd.best].ev, bs, evBs: bs && cd.actions[bs] ? cd.actions[bs].ev : null, hand: hd.best, tc: hl.tc, equivalent: cd.equivalent });
+      if (decisions.length > 5000) decisions.shift(); store.set('decisions', decisions);
+    }
+    renderDecision();
+  } catch (err) { lastAnalysis = { error: err.message }; renderDecision(); }
+}
+
+function motivation(r, q) {
+  const A = r.actions, o = r.order; if (!o || !o.length) return '';
+  const b = o[0], s = o[1], d = r.dealer;
+  let t = `${NAMES[b]} ha il valore atteso più alto (${f4(A[b].ev)})`;
+  t += s ? `, ${f4(r.deltaEV).replace('+', '')} unità sopra ${NAMES[s]}. ` : '. ';
+  t += `Con ${LAB[q.up]} scoperto il dealer sballa nel ${pct(d.bust)} dei casi`;
+  t += r.total < 17 ? `, quindi con ${r.total} lo STAND vince solo quando il dealer sballa. ` : '. ';
+  const hv = BJ.handValue(q.cards);
+  if (!hv.soft) { const N = BJ.total(q.shoe); let pb = 0; for (let i = 1; i <= 10; i++) if (hv.h + i > 21) pb += q.shoe[i] / N; if (pb > 0) t += `Una carta in più ti fa sballare nel ${pct(pb)} dei casi. `; }
+  else t += 'La mano è soft: una carta in più non può farti sballare. ';
+  if (r.equivalent) t += 'La differenza tra le prime due azioni è sotto la soglia pratica: sono equivalenti, non c\'è una scelta netta.';
+  return t;
+}
+function renderDecision(mode) {
+  for (const el of [$('#decisionLive'), $('#decisionManual')]) {
+    const a = lastAnalysis;
+    if (mode === 'calc' && !a) { el.innerHTML = '<p class="mute">Calcolo in corso…</p>'; continue; }
+    if (!a) { el.innerHTML = `<h2 style="font-size:22px">Decisione</h2><p class="mute">Servono la carta scoperta del dealer e almeno due carte nella tua mano.${state && state.pending.length ? ' Ci sono carte da confermare.' : ''}</p>`; continue; }
+    if (a.error) { el.innerHTML = `<p>Errore del motore: ${esc(a.error)}</p>`; continue; }
+    const r = a.cd;
+    if (r.best === 'BLACKJACK') {
+      el.innerHTML = `<div class="mute small">Hai blackjack</div><div class="act">BLACKJACK</div><p>Valore atteso ${f4(r.blackjack.evAfterPeek)}. ${r.blackjack.evenMoney ? `Even money vale ${f4(1)} contro ${f4(r.blackjack.evPrePeek)} senza (P blackjack del dealer ${pct(r.blackjack.pDealerBJ)}): ${r.blackjack.evPrePeek > 1 ? 'rifiuta' : 'accetta'} l'even money.` : ''}</p>`; continue;
+    }
+    if (r.best === 'BUST') { el.innerHTML = '<div class="act">SBALLATO</div>'; continue; }
+    const A = r.actions, order = r.order; const mx = Math.max(...order.map(k => Math.abs(A[k].ev)), 0.01);
+    const rows = order.map(k => { const v = A[k].ev, w = Math.abs(v) / mx * 50; return `<div class="evrow ${k === r.best ? 'best' : ''}"><span class="name">${NAMES[k]}${A[k].approx ? ' ≈' : ''}</span><span class="b"><i class="${v < 0 ? 'neg' : ''}" style="${v < 0 ? `right:50%;width:${w}%` : `left:50%;width:${w}%`}"></i></span><span class="num" style="text-align:right">${f4(v)}</span></div>`; }).join('');
+    const B = A[r.best];
+    const pend = state.pending.length ? `<div class="warnbox">${state.pending.length} carte in attesa di conferma non sono incluse nella composizione: il risultato non è da considerare esatto.</div>` : '';
+    const split = A.SPLIT ? `<div class="small mute" style="margin-top:6px">${A.SPLIT.approx ? '≈ ' : ''}SPLIT: ${esc(A.SPLIT.method)}; ${esc(A.SPLIT.distNote)}.</div>` : '';
+    el.innerHTML = `<div class="mute small">Azione con il valore atteso più alto</div>
+      <div class="act ${r.equivalent ? 'eq' : ''}">${r.equivalent ? NAMES[order[0]] + ' ≈ ' + NAMES[order[1]] : NAMES[r.best]}</div>
+      <div style="margin-top:12px">${rows}</div>
+      <div class="wpl"><span style="width:${B.win * 100}%"></span><span style="width:${B.push * 100}%"></span><span style="width:${B.lose * 100}%"></span></div>
+      <div class="small">Con ${NAMES[r.best]}: vittoria ${pct(B.win)} · pareggio ${pct(B.push)} · sconfitta ${pct(B.lose)}</div>
+      <p style="margin:10px 0 0">${esc(motivation(r, a.q))}</p>
+      <div class="trio"><div><span class="small mute">Basic Strategy</span><b>${a.bs ? NAMES[a.bs] : '…'}</b></div><div><span class="small mute">Comp. mano</span><b>${NAMES[a.hd.best] || a.hd.best}</b></div><div><span class="small mute">Comp. sabot</span><b>${NAMES[r.best]}</b></div></div>
+      ${r.insurance ? `<div class="warnbox">Assicurazione: EV ${f4(r.insurance.ev)} per unità assicurata (P dieci coperto ${pct(r.insurance.p10)}): ${r.insurance.take ? 'conviene' : 'non conviene'}.</div>` : ''}
+      ${pend}${split}
+      <details><summary class="small">Metodo, ipotesi e precisione</summary><ul class="small">${r.assumptions.map(x => `<li>${esc(x)}</li>`).join('')}<li>Stand, hit, double, surrender, assicurazione: enumerazione esatta (errore numerico &lt; 1e-12), verificata contro un enumeratore indipendente.</li><li>Split senza resplit: esatto per la strategia che decide ogni mano sulle proprie carte. Con resplit: errore misurato &lt; 0,005 unità.</li><li>Calcolo in ${r.ms} ms</li></ul></details>`;
+  }
+}
+
+function cardChip(c, big) {
+  const red = c.suit === '♥' || c.suit === '♦';
+  return `<button class="chip" data-uid="${c.uid}" style="min-width:${big ? 52 : 40}px;height:${big ? 70 : 52}px;background:var(--card);color:${red ? 'var(--red)' : 'var(--cink)'};border:${c.pending ? '2px dashed var(--warn)' : '0'};font:700 ${big ? 22 : 17}px 'Archivo Narrow',sans-serif;padding:0 6px">${esc(c.rank)}<small style="display:block;font-size:12px">${esc(c.suit || '')}${c.source === 'cv' ? ' ' + Math.round(c.conf * 100) + '%' : ''}</small></button>`;
+}
+function renderTable() {
+  const st = state, R = st.round, C = u => st.cards[u];
+  const tot = l => { const v = l.map(u => C(u)).filter(c => !c.pending).map(c => c.value); return v.length ? BJ.handValue(v) : null; };
+  const label = hv => hv ? `${hv.soft ? 'soft ' : ''}${hv.best}${hv.best > 21 ? ' sballato' : ''}` : '';
+  const phase = !R.dealer.length && !R.hands[0].cards.length ? 'In attesa della distribuzione' : R.dealer.length >= 2 ? 'Turno del dealer' : R.hands[R.active].cards.length >= 2 ? 'Turno del giocatore' : 'Distribuzione iniziale';
+  const html = `<div class="row" style="justify-content:space-between"><h2 style="font-size:22px">Tavolo</h2><span class="small mute">Mano ${st.roundNo} · ${phase}</span></div>
+    <div style="margin-top:10px"><div class="small mute">Dealer ${label(tot(R.dealer))}</div><div class="chips" style="margin-top:4px">${R.dealer.map(u => cardChip(C(u), true)).join('') || '<span class="mute small">—</span>'}</div></div>
+    ${R.hands.map((h, i) => `<div style="margin-top:12px"><div class="small ${i === R.active ? '' : 'mute'}">${R.hands.length > 1 ? 'Mano ' + (i + 1) + (i === R.active ? ' (attiva)' : '') : 'La tua mano'} ${label(tot(h.cards))}</div><div class="chips" style="margin-top:4px">${h.cards.map(u => cardChip(C(u), true)).join('') || '<span class="mute small">—</span>'}</div></div>`).join('')}
+    ${R.others.length ? `<div style="margin-top:12px"><div class="small mute">Altri giocatori</div><div class="chips" style="margin-top:4px">${R.others.map(u => cardChip(C(u))).join('')}</div></div>` : ''}
+    ${R.seen.length ? `<div style="margin-top:12px"><div class="small mute">Uscite</div><div class="chips" style="margin-top:4px">${R.seen.map(u => cardChip(C(u))).join('')}</div></div>` : ''}
+    ${st.dupes.length ? `<div class="warnbox">Possibile doppione: ${st.dupes.map(esc).join(', ')} compare più volte di quante ne contengano ${rules.decks} mazzi. Controlla e correggi.</div>` : ''}
+    <div class="row" style="margin-top:14px"><button data-a="round">Nuova mano</button><button data-a="split">Split</button><button data-a="next">Mano successiva</button><button data-a="undo">Annulla ultima carta</button><button data-a="shuffle">Nuovo sabot</button></div>
+    <p class="small mute" style="margin:8px 0 0">Tocca una carta per correggerla o eliminarla.</p>`;
+  $('#tableLive').innerHTML = html; $('#tableManual').innerHTML = html;
+}
+let kelly = Object.assign({ bankroll: 1000, fraction: 0.5, minBet: 5 }, store.get('kelly', {}));
+function kellyText(edge, sim) {
+  if (edge === null) return 'Serve il vantaggio stimato: attendi il calcolo del valore base.';
+  const v = sim ? sim.sd * sim.sd : 1.33;
+  if (edge <= 0) return `Vantaggio stimato ${pct(edge, 2)}: negativo, quindi la puntata ottimale è il minimo del tavolo (${kelly.minBet}).`;
+  const bet = Math.max(kelly.minBet, kelly.fraction * kelly.bankroll * edge / v);
+  return `Vantaggio stimato ${pct(edge, 2)}, varianza per mano ${v.toFixed(2)}: punta <b class="num">${bet.toLocaleString('it-IT', { maximumFractionDigits: 2 })}</b> (${kelly.fraction} × bankroll × vantaggio / varianza). Kelly massimizza la crescita a lungo termine del bankroll; frazioni minori riducono molto le oscillazioni.`;
+}
+document.addEventListener('change', e => { const t = e.target; if (t.matches('.kb,.kf,.km')) { if (t.matches('.kb')) kelly.bankroll = +t.value || 0; if (t.matches('.kf')) kelly.fraction = +t.value; if (t.matches('.km')) kelly.minBet = +t.value || 0; store.set('kelly', kelly); renderAnalysis(); } });
+function renderAnalysis() {
+  const st = state, hl = BJ.hiLo(st.removed, st.unobs, 'exact');
+  const full = BJ.fullShoe(rules.decks), N = st.unobs;
+  const comp = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(v => { const rem = full[v] - st.removed[v], exp = full[v] / (rules.decks * 52), cur = N ? rem / N : 0; return `<tr><td>${LAB[v]}</td><td class="num">${rem}</td><td class="num">${pct(cur)}</td><td class="num">${pct(exp)}</td><td class="num" style="color:${cur > exp ? 'var(--good)' : 'var(--red)'}">${(cur - exp >= 0 ? '+' : '−') + Math.abs((cur - exp) * 100).toFixed(2)}</td></tr>`; }).join('');
+  const sim = sims.filter(s => JSON.stringify(s.rules) === JSON.stringify(rules) && s.spread === 1 && !s.kelly).pop();
+  const slope = sim ? sim.hiloSlope : 0.005;
+  const lastEx = hiloPoints.length && hiloPoints[hiloPoints.length - 1].unobs === st.unobs && hiloPoints[hiloPoints.length - 1].sig === JSON.stringify(st.removed) ? hiloPoints[hiloPoints.length - 1].exact : null;
+  const est = lastEx !== null ? lastEx : exactBase !== null ? exactBase + slope * hl.tc : null;
+  const html = `<h2 style="font-size:22px">Analisi del sabot</h2>
+    <div class="trio"><div><span class="small mute">Running Count</span><b class="num">${hl.rc > 0 ? '+' : ''}${hl.rc}</b></div><div><span class="small mute">True Count</span><b class="num">${hl.tc.toLocaleString('it-IT', { maximumFractionDigits: 2 })}</b></div><div><span class="small mute">Mazzi non osservati</span><b class="num">${hl.decks.toLocaleString('it-IT', { maximumFractionDigits: 2 })}</b></div></div>
+    <p class="small" style="margin:10px 0 0">Stima Hi-Lo del vantaggio: <b class="num">${est === null ? 'serve il valore base (Dashboard)' : pct(est, 2)}</b> <span class="mute">= base ${exactBase === null ? '?' : pct(exactBase, 2)} + ${pct(slope, 2)} × TC (${sim ? 'pendenza stimata dalla simulazione con seed ' + sim.seed : 'pendenza empirica non calibrata: esegui una simulazione a puntate fisse'}). Il True Count riassume la composizione in un solo numero: non è la composizione esatta.</span></p>
+    <div class="panel" style="margin-top:10px;padding:12px"><div class="row" style="justify-content:space-between"><b>Puntata secondo Kelly</b><span class="small mute">per la prossima mano</span></div>
+      <div class="row small" style="margin-top:8px"><label>Bankroll <input type="number" class="kb" value="${kelly.bankroll}" min="1" style="width:7em"></label><label>Frazione <select class="kf">${[[1, 'Kelly pieno'], [0.5, '½ Kelly'], [0.25, '¼ Kelly']].map(([v, t]) => `<option value="${v}" ${kelly.fraction == v ? 'selected' : ''}>${t}</option>`).join('')}</select></label><label>Minimo <input type="number" class="km" value="${kelly.minBet}" min="0" style="width:5em"></label></div>
+      <p class="small" style="margin:8px 0 0">${kellyText(est, sim)}</p></div>
+    <button id="exactNow" style="margin-top:8px">Calcola il vantaggio esatto per questa composizione</button> <span class="small" id="exactNowOut"></span>
+    <div class="scroll" style="margin-top:12px"><table><thead><tr><th>Valore</th><th>Restanti</th><th>Quota ora</th><th>Quota iniziale</th><th>Diff. punti</th></tr></thead><tbody>${comp}</tbody></table></div>
+    <p class="small mute">${N} carte non osservate su ${rules.decks * 52}. Le carte distribuite ma non viste (bruciata, carta coperta) restano nel residuo: per scambiabilità non cambiano le probabilità.</p>`;
+  $('#analysisLive').innerHTML = html; $('#analysisManual').innerHTML = html;
+  $('#shoeInfo').textContent = `${rules.decks} mazzi · ${rules.h17 ? 'H17' : 'S17'} · ${N} carte non osservate · RC ${hl.rc} · TC ${hl.tc.toFixed(2)}`;
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.id === 'exactNow') {
+    const shoe = BJ.fullShoe(rules.decks); for (let i = 1; i <= 10; i++) shoe[i] -= state.removed[i];
+    const outs = $$('#exactNowOut'); outs.forEach(o => o.textContent = 'calcolo…');
+    const v = await wH.call({ type: 'predeal', rules, shoe }, p => outs.forEach(o => o.textContent = 'calcolo ' + Math.round(p * 100) + '%'));
+    const hl = BJ.hiLo(state.removed, state.unobs, 'exact');
+    const sim = sims.filter(s => JSON.stringify(s.rules) === JSON.stringify(rules) && s.spread === 1 && !s.kelly).pop();
+    hiloPoints.push({ ts: Date.now(), sig: JSON.stringify(state.removed), tc: hl.tc, exact: v, est: exactBase !== null ? exactBase + (sim ? sim.hiloSlope : 0.005) * hl.tc : null, unobs: state.unobs }); store.set('hilo', hiloPoints);
+    renderAnalysis(); $$('#exactNowOut').forEach(o => o.textContent = 'Vantaggio esatto (strategia ottima per composizione): ' + pct(v, 3) + ' — usato anche per la puntata Kelly');
+    return;
+  }
+  if (b.dataset.a) {
+    const a = b.dataset.a;
+    if (a === 'round') { push({ t: 'round' }); tracker.resetHand(); }
+    else if (a === 'split') push({ t: 'split' });
+    else if (a === 'next') push({ t: 'next' });
+    else if (a === 'shuffle') { push({ t: 'shuffle' }); tracker.resetHand(); }
+    else if (a === 'undo') { const last = [...events].reverse().find(x => x.t === 'card' && !state.cards[x.uid].deleted); if (last) push({ t: 'del', uid: last.uid }); }
+    return;
+  }
+  if (b.classList.contains('chip')) { openFix(+b.dataset.uid); return; }
+});
+
+// correzione carta
+function openFix(uid, guess) {
+  const c = state.cards[uid]; if (!c) return;
+  let d = $('#fixDlg'); if (!d) { d = document.createElement('div'); d.id = 'fixDlg'; document.body.appendChild(d); }
+  d.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);display:grid;place-items:center;z-index:9;padding:16px';
+  d.innerHTML = `<div class="panel" style="max-width:420px;width:100%;background:var(--felt)"><h3 style="font-size:20px">${c.pending ? 'Conferma carta' : 'Correggi carta'}</h3><p class="small mute">Riconosciuta come ${esc(c.rank)}${esc(c.suit || '')}${c.source === 'cv' ? ', confidenza ' + Math.round(c.conf * 100) + '%' : ''}. Scegli il rango corretto.</p>
+    <div class="keypad">${BJVision.RANKS.map(r => `<button data-fix="${r}">${r}</button>`).join('')}</div>
+    <div class="row" style="margin-top:12px"><button data-del="1">Elimina</button><button data-close="1">Chiudi</button></div></div>`;
+  d.onclick = ev => {
+    const t = ev.target.closest('button'); if (!t) { if (ev.target === d) d.remove(); return; }
+    if (t.dataset.fix) push({ t: 'fix', uid, rank: t.dataset.fix, value: BJVision.rankValue(t.dataset.fix) });
+    if (t.dataset.del) push({ t: 'del', uid });
+    d.remove();
+  };
+}
+
+// ---------- input manuale ----------
+$('#keypad').innerHTML = BJVision.RANKS.map(r => `<button data-k="${r}">${r}</button>`).join('');
+$('#keypad').onclick = e => { const b = e.target.closest('button'); if (b) addCard(BJVision.rankValue(b.dataset.k), target, { rank: b.dataset.k }); };
+$('#target').onclick = e => { const b = e.target.closest('button'); if (!b) return; target = b.dataset.t; $$('#target button').forEach(x => x.classList.toggle('on', x === b)); };
+
+// ---------- camera e visione ----------
+const tracker = new BJVision.Tracker({ stableFrames: 5, maxMissed: 12, minConf: 0.6 });
+const video = $('#video'), ov = $('#overlay'), work = document.createElement('canvas'); let camOn = false, busy = false, stream = null, lastDets = [], lastNonEmpty = 0, tplDirty = true;
+function zoneOf(cy, h) { const z1 = +$('#zone1').value, z2 = Math.max(z1, +$('#zone2').value), y = cy / h; return y < z1 ? 'dealer' : y < z2 ? 'other' : 'player'; }
+async function detectFrame(source, w, h, single) {
+  work.width = w; work.height = h; const ctx = work.getContext('2d', { willReadFrequently: true }); ctx.drawImage(source, 0, 0, w, h);
+  const id = ctx.getImageData(0, 0, w, h);
+  const dets = await wV.call({ type: 'detect', buf: id.data.buffer, w, h, templates: tplDirty ? templates : null }, null, [id.data.buffer]);
+  tplDirty = false; lastDets = dets; drawOverlay(w, h);
+  const reps = single ? 6 : 1; let evs = [];
+  for (let i = 0; i < reps; i++) evs = evs.concat(tracker.update(dets, Date.now()));
+  for (const ev of evs) {
+    if (ev.type === 'card' || ev.type === 'pending') {
+      const uid = addCard(ev.value, zoneOf(ev.cy, h), { rank: ev.rank, suit: ev.suit, source: 'cv', conf: ev.conf, pending: ev.type === 'pending' });
+      tracker.bind(ev.trackId, uid, ev.rank);
+    }
+  }
+  if (dets.length) lastNonEmpty = Date.now();
+  else if ($('#autoRound').checked && Date.now() - lastNonEmpty > 2000 && !single) {
+    const R = state.round; if (R.dealer.length || R.hands.some(x => x.cards.length)) { push({ t: 'round' }); tracker.resetHand(); }
+  }
+  $('#camStatus').textContent = `${dets.filter(d => d.kind === 'card').length} carte riconosciute, ${dets.filter(d => d.kind !== 'card').length} da verificare`;
+}
+function drawOverlay(w, h) {
+  ov.width = w; ov.height = h; const g = ov.getContext('2d'); g.clearRect(0, 0, w, h);
+  g.lineWidth = Math.max(2, w / 300); g.font = `bold ${Math.round(w / 32)}px Archivo, sans-serif`;
+  const z1 = +$('#zone1').value * h, z2 = Math.max(+$('#zone1').value, +$('#zone2').value) * h;
+  g.setLineDash([10, 8]); g.strokeStyle = 'rgba(255,255,255,.7)'; g.beginPath(); g.moveTo(0, z1); g.lineTo(w, z1); g.stroke();
+  if (z2 > z1 + 2) { g.strokeStyle = 'rgba(240,180,76,.8)'; g.beginPath(); g.moveTo(0, z2); g.lineTo(w, z2); g.stroke(); } g.setLineDash([]);
+  for (const d of lastDets) {
+    const col = d.kind !== 'card' ? '#f0b44c' : d.conf >= 0.6 ? '#5fd39a' : '#f0b44c';
+    g.strokeStyle = col; g.beginPath(); d.corners.forEach((p, i) => i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.closePath(); g.stroke();
+    const t = d.kind === 'card' ? `${d.rank}${d.suit || ''} ${Math.round(d.conf * 100)}%` : d.kind === 'group' ? 'carte sovrapposte' : 'non riconosciuta';
+    g.fillStyle = 'rgba(0,0,0,.65)'; const tw = g.measureText(t).width; g.fillRect(d.cx - tw / 2 - 6, d.cy - w / 40 - 4, tw + 12, w / 20); g.fillStyle = col; g.textAlign = 'center'; g.fillText(t, d.cx, d.cy + w / 80);
+  }
+}
+async function loop() {
+  if (!camOn) return;
+  if (!busy && video.readyState >= 2 && video.videoWidth) {
+    busy = true; const sc = 720 / Math.max(video.videoWidth, video.videoHeight);
+    try { await detectFrame(video, Math.round(video.videoWidth * sc), Math.round(video.videoHeight * sc)); } catch (e) { $('#camStatus').textContent = 'Errore: ' + e.message; }
+    busy = false;
+  }
+  requestAnimationFrame(loop);
+}
+function needCal() { const miss = new Set(BJVision.RANKS); templates.rank.forEach(t => miss.delete(t.label)); return [...miss]; }
+$('#camBtn').onclick = async () => {
+  if (camOn) { camOn = false; stream && stream.getTracks().forEach(t => t.stop()); video.srcObject = null; $('#camBtn').textContent = 'Avvia telecamera'; $('#camStatus').textContent = 'Telecamera spenta'; return; }
+  if (needCal().length) { $('#camStatus').textContent = 'Prima calibra il riconoscimento (Regole e calibrazione): mancano ' + needCal().join(' '); }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false });
+    video.srcObject = stream; await video.play(); camOn = true; $('#camBtn').textContent = 'Ferma telecamera'; loop();
+  } catch (err) {
+    $('#camStatus').textContent = 'Telecamera non disponibile qui (' + (err.name || err.message) + '). In anteprima la telecamera dal vivo è bloccata: apri il file HTML dell\'app da un indirizzo https o da localhost, oppure usa foto e video registrati.';
+  }
+};
+function loadImage(file) { return new Promise((res, rej) => { const img = new Image(); img.onload = () => res(img); img.onerror = rej; img.src = URL.createObjectURL(file); }); }
+$('#photoIn').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return; const img = await loadImage(f); const sc = Math.min(1, 1280 / Math.max(img.width, img.height));
+  video.style.display = 'none'; await detectFrame(img, Math.round(img.width * sc), Math.round(img.height * sc), true);
+  const g = ov.getContext('2d'); g.globalCompositeOperation = 'destination-over'; g.drawImage(img, 0, 0, ov.width, ov.height); g.globalCompositeOperation = 'source-over'; e.target.value = '';
+};
+$('#videoIn').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return; if (stream) stream.getTracks().forEach(t => t.stop());
+  video.style.display = ''; video.srcObject = null; video.src = URL.createObjectURL(f); video.loop = false; await video.play(); camOn = true; $('#camBtn').textContent = 'Ferma analisi'; loop();
+  video.onended = () => { camOn = false; $('#camBtn').textContent = 'Avvia telecamera'; $('#camStatus').textContent = 'Video analizzato fino alla fine'; };
+};
+function renderPending() {
+  const p = state.pending;
+  $('#pending').innerHTML = p.length ? `<div class="warnbox">Confidenza insufficiente: conferma o correggi ${p.map(c => `<button class="chip-p" data-p="${c.uid}">${esc(c.rank)}${esc(c.suit || '')} ${Math.round(c.conf * 100)}%</button>`).join(' ')}</div>` : '';
+  $$('.chip-p').forEach(b => b.onclick = () => openFix(+b.dataset.p));
+}
+
+// ---------- calibrazione ----------
+$('#calRank').innerHTML = BJVision.RANKS.map(r => `<option>${r}</option>`).join('');
+function renderCal() {
+  const have = new Set(templates.rank.map(t => t.label)), suits = new Set(templates.suit.map(t => t.label));
+  $('#calGrid').innerHTML = BJVision.RANKS.map(r => `<span class="${have.has(r) ? 'ok' : ''}">${r}</span>`).join('') + BJVision.SUITS.map(s => `<span class="${suits.has(s) ? 'ok' : ''}">${s}</span>`).join('');
+}
+async function calibrateFrom(source, w, h) {
+  work.width = w; work.height = h; const ctx = work.getContext('2d', { willReadFrequently: true }); ctx.drawImage(source, 0, 0, w, h);
+  const id = ctx.getImageData(0, 0, w, h); const rank = $('#calRank').value, suit = $('#calSuit').value;
+  const r = await wV.call({ type: 'calib', buf: id.data.buffer, w, h, rank, suit, templates }, null, [id.data.buffer]);
+  if (r.ok) { templates = r.templates; store.set('templates', templates); tplDirty = true; $('#calMsg').textContent = `Acquisito ${rank}${suit}.`; const i = BJVision.RANKS.indexOf(rank); if (i < 12) $('#calRank').value = BJVision.RANKS[i + 1]; }
+  else $('#calMsg').textContent = r.n ? 'Carta trovata ma indice non leggibile: avvicina la carta e migliora la luce.' : 'Nessuna carta trovata: usa uno sfondo scuro e una sola carta.';
+  renderCal();
+}
+$('#calShot').onclick = async () => {
+  if (!camOn || !video.videoWidth) { $('#calMsg').textContent = 'Avvia prima la telecamera (scheda Telecamera) oppure usa una foto.'; return; }
+  const sc = 960 / Math.max(video.videoWidth, video.videoHeight); await calibrateFrom(video, Math.round(video.videoWidth * sc), Math.round(video.videoHeight * sc));
+};
+$('#calFile').onchange = async e => { const f = e.target.files[0]; if (!f) return; const img = await loadImage(f); const sc = Math.min(1, 960 / Math.max(img.width, img.height)); await calibrateFrom(img, Math.round(img.width * sc), Math.round(img.height * sc)); e.target.value = ''; };
+$('#calReset').onclick = () => { templates = { rank: [], suit: [] }; store.set('templates', templates); tplDirty = true; renderCal(); };
+
+// ---------- regole ----------
+const RULES = [
+  ['decks', 'Numero di mazzi', [1, 2, 4, 6, 8]], ['h17', 'Dealer su soft 17', [[false, 'Sta (S17)'], [true, 'Chiede (H17)']]],
+  ['peek', 'Carta coperta', [['US', 'Peek USA'], ['ENHC', 'Europea senza peek (ENHC)']]], ['bjPay', 'Pagamento blackjack', [[1.5, '3:2'], [1.2, '6:5']]],
+  ['doubleOn', 'Raddoppio', [['any', 'Su qualsiasi due carte'], ['9-11', 'Solo 9–11'], ['10-11', 'Solo 10–11']]], ['das', 'Raddoppio dopo split', [[true, 'Sì'], [false, 'No']]],
+  ['maxHands', 'Mani massime dopo split', [2, 3, 4]], ['rsa', 'Resplit assi', [[false, 'No'], [true, 'Sì']]], ['hitSplitAces', 'Chiedere su assi splittati', [[false, 'No'], [true, 'Sì']]],
+  ['surrender', 'Surrender', [['none', 'Non ammesso'], ['late', 'Late'], ['early', 'Early']]], ['penetration', 'Penetrazione (simulazioni)', [[0.5, '50%'], [0.65, '65%'], [0.75, '75%'], [0.85, '85%']]]
+];
+function renderRules() {
+  $('#rulesForm').innerHTML = RULES.map(([k, l, opts]) => `<label>${l}<select data-r="${k}">${opts.map(o => { const [v, t] = Array.isArray(o) ? o : [o, o]; return `<option value='${JSON.stringify(v)}' ${JSON.stringify(rules[k]) === JSON.stringify(v) ? 'selected' : ''}>${t}</option>`; }).join('')}</select></label>`).join('');
+}
+$('#rulesForm').onchange = e => { const s = e.target.closest('select'); if (!s) return; rules[s.dataset.r] = JSON.parse(s.value); store.set('rules', rules); lastSig = ''; loadBS(); exactBase = store.get('exact2.' + JSON.stringify(rules), null); bsExact = store.get('bsexact2.' + JSON.stringify(rules), null); refresh(); };
+async function loadBS() {
+  const k = 'bs.' + JSON.stringify(rules); bsTable = store.get(k, null);
+  if (bsTable) { $('#bsStatus').textContent = 'Basic Strategy per queste regole: pronta (derivata dal motore).'; if (bsExact === null) { const kk = 'bsexact2.' + JSON.stringify(rules); wH.call({ type: 'predealbs', rules, T: bsTable, shoe: BJ.fullShoe(rules.decks) }).then(v => { if (kk === 'bsexact2.' + JSON.stringify(rules)) { bsExact = v; store.set(kk, v); } }); } return; }
+  bsTable = null; const my = k;
+  try {
+    const T = await wH.call({ type: 'bs', rules }, p => $('#bsStatus').textContent = 'Derivazione della Basic Strategy dal motore: ' + Math.round(p * 100) + '%');
+    if ('bs.' + JSON.stringify(rules) !== my) return; bsTable = T; store.set(k, T); $('#bsStatus').textContent = 'Basic Strategy per queste regole: pronta (derivata dal motore).'; lastSig = ''; refresh();
+    if (bsExact === null) { const kk = 'bsexact2.' + JSON.stringify(rules); const v = await wH.call({ type: 'predealbs', rules, T, shoe: BJ.fullShoe(rules.decks) }); if (kk === 'bsexact2.' + JSON.stringify(rules)) { bsExact = v; store.set(kk, v); } }
+  } catch (e) { $('#bsStatus').textContent = 'Errore: ' + e.message; }
+}
+
+// ---------- Simulation Lab ----------
+let simN = 100000;
+$('#simN').onclick = e => { const b = e.target.closest('button'); if (!b) return; simN = +b.dataset.n; $('#simCustom').value = ''; $$('#simN button').forEach(x => x.classList.toggle('on', x === b)); };
+function simCard(r) {
+  const H = Object.keys(r.hist).map(Number).sort((a, b) => a - b), mx = Math.max(...H.map(k => r.hist[k]));
+  return `<div class="trio"><div><span class="small mute">EV per mano</span><b class="num">${pct(r.evPerRound, 3)}</b></div><div><span class="small mute">IC 95%</span><b class="num" style="font-size:16px">${pct(r.ci95[0], 2)} … ${pct(r.ci95[1], 2)}</b></div><div><span class="small mute">Dev. standard</span><b class="num">${r.sd.toFixed(3)}</b></div></div>
+   <p class="small num">Vittorie ${pct(r.freq.win)} · pareggi ${pct(r.freq.push)} · sconfitte ${pct(r.freq.lose)} · ${r.hands.toLocaleString('it-IT')} mani · seed ${r.seed} · ${r.strategy === 'cd' ? 'composition-dependent' : 'Basic Strategy'} · ${r.kelly ? 'puntate Kelly (EV per unità puntata ' + pct(r.evPerUnitBet, 3) + ', puntata media ' + r.avgBet.toFixed(1) + '; EV, IC e deviazione standard sopra sono in unità di bankroll per mano)' : r.spread > 1 ? 'puntate 1–' + r.spread + ' (EV per unità puntata ' + pct(r.evPerUnitBet, 3) + ', puntata media ' + r.avgBet.toFixed(2) + ')' : 'puntate fisse'}</p>
+   ${r.kelly ? `<div class="warnbox">Kelly (frazione ${r.kelly.fraction}): bankroll da ${r.kelly.start.toLocaleString('it-IT')} a <b class="num">${Math.round(r.kelly.final).toLocaleString('it-IT')}</b>, perdita massima dal picco ${Math.round(r.kelly.maxDrawdown).toLocaleString('it-IT')}${r.kelly.ruinedAt !== null ? `, rovina alla mano ${r.kelly.ruinedAt.toLocaleString('it-IT')}` : ''}. Ipotesi ideali: conteggio perfetto, puntate continue fino a 1/20 del bankroll iniziale, nessun limite del tavolo né contromisure.</div>` : ''}
+   <p class="small mute">Errore standard ${(r.se * 100).toFixed(3)} punti: differenze più piccole di circa ${(2 * 1.96 * r.se * 100).toFixed(2)} punti tra due simulazioni indipendenti non sono distinguibili.</p>
+   <div class="small mute">Distribuzione del risultato netto per mano (unità)</div><div class="hist">${H.map(k => `<div style="height:${Math.max(2, r.hist[k] / mx * 100)}%" title="${k}: ${pct(r.hist[k] / r.hands, 2)}"><small>${k}</small></div>`).join('')}</div><div style="height:24px"></div>
+   <div class="row"><button data-copy="json">Copia JSON</button><button data-copy="csv">Copia CSV</button><button data-dl="json">Scarica JSON</button><button data-dl="csv">Scarica CSV</button></div>`;
+}
+function simCSV(list) { const h = 'data,mani,seed,strategia,puntate,ev_mano,ic95_basso,ic95_alto,dev_std,vittorie,pareggi,sconfitte,pendenza_hilo,regole'; return [h].concat(list.map(r => [new Date(r.ts).toISOString(), r.hands, r.seed, r.strategy, r.spread, r.evPerRound, r.ci95[0], r.ci95[1], r.sd, r.freq.win, r.freq.push, r.freq.lose, r.hiloSlope, '"' + JSON.stringify(r.rules).replace(/"/g, '""') + '"'].join(','))).join('\n'); }
+async function copyOrDl(kind, text, mode) {
+  if (mode === 'copy') { try { await navigator.clipboard.writeText(text); toast('Copiato'); } catch (e) { toast('Copia non consentita qui'); } return; }
+  try { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: kind === 'csv' ? 'text/csv' : 'application/json' })); a.download = 'blackjack-ai-' + Date.now() + '.' + kind; document.body.appendChild(a); a.click(); a.remove(); toast('Download avviato (se non parte, usa Copia)'); } catch (e) { toast('Download non consentito: usa Copia'); }
+}
+function toast(t) { let d = $('#toast'); if (!d) { d = document.createElement('div'); d.id = 'toast'; d.style.cssText = 'position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--card);color:var(--cink);padding:10px 16px;border-radius:10px;z-index:10'; document.body.appendChild(d); } d.textContent = t; d.style.display = 'block'; clearTimeout(d._t); d._t = setTimeout(() => d.style.display = 'none', 2200); }
+document.addEventListener('click', e => {
+  const b = e.target.closest('button[data-copy],button[data-dl]'); if (!b) return;
+  const kind = b.dataset.copy || b.dataset.dl, mode = b.dataset.copy ? 'copy' : 'dl', scope = b.dataset.scope || 'sims';
+  let data;
+  if (scope === 'session') data = kind === 'json' ? JSON.stringify({ rules, events, decisions, hiloPoints }, null, 1) : ['ts,tipo,uid,valore,rango,seme,proprietario,fonte,confidenza'].concat(events.map(x => [x.ts, x.t, x.uid || '', x.value || '', x.rank || '', x.suit || '', x.owner || '', x.source || '', x.conf || ''].join(','))).join('\n');
+  else data = kind === 'json' ? JSON.stringify(sims, null, 1) : simCSV(sims);
+  copyOrDl(kind, data, mode);
+});
+$('#simRun').onclick = async () => {
+  const n = +$('#simCustom').value || simN, strat = $('#simStrat').value, kmode = $('#simSpread').value === 'kelly', spread = kmode ? 1 : +$('#simSpread').value, seed = +$('#simSeed').value | 0;
+  let kellyOpt = null;
+  if (kmode) { const base = await ensureExactBase(); const ps = sims.filter(x => JSON.stringify(x.rules) === JSON.stringify(rules) && x.spread === 1 && !x.kelly).pop(); kellyOpt = { bankroll: +$('#simBank').value || 10000, fraction: +$('#simFrac').value, base, slope: ps ? ps.hiloSlope : 0.005, variance: ps ? ps.sd * ps.sd : 1.33, minBet: 1, maxBet: (+$('#simBank').value || 10000) / 20 }; }
+  if (strat === 'cd' && n > 20000) { $('#simProg').textContent = 'La strategia composition-dependent ricalcola ogni decisione: limite 20.000 mani.'; return; }
+  if (!bsTable && strat === 'basic') { $('#simProg').textContent = 'Attendi la derivazione della Basic Strategy (scheda Regole).'; return; }
+  wS.terminate(); wS = mkWorker(); $('#simRun').disabled = true; const t0 = Date.now();
+  try {
+    const r = await wS.call({ type: 'sim', opts: { rules, hands: n, seed, strategy: strat, bs: bsTable, spread, kelly: kellyOpt } }, p => $('#simProg').textContent = `Simulazione: ${Math.round(p * 100)}%`);
+    r.ts = Date.now(); delete r.actionsCount; sims.push(r); if (sims.length > 200) sims.shift(); store.set('sims', sims);
+    $('#simProg').textContent = `Completata in ${((Date.now() - t0) / 1000).toFixed(1)} s`; $('#simOut').innerHTML = simCard(r); renderSimSide(r); refresh();
+  } catch (e) { $('#simProg').textContent = 'Errore: ' + e.message; }
+  $('#simRun').disabled = false;
+};
+async function ensureExactBase() {
+  if (exactBase !== null) return exactBase; const k = 'exact2.' + JSON.stringify(rules);
+  const v = await wH.call({ type: 'predeal', rules, shoe: BJ.fullShoe(rules.decks) }, p => { const el = $('#simExact'); if (el) el.textContent = 'Calcolo esatto del vantaggio della casa: ' + Math.round(p * 100) + '%'; });
+  if (k === 'exact2.' + JSON.stringify(rules)) { exactBase = v; store.set(k, v); } return v;
+}
+function renderSimSide(r) {
+  const ref = r && r.strategy === 'basic' && bsExact !== null ? bsExact : exactBase;
+  const z = ref !== null && r && r.spread === 1 && !r.kelly ? (r.evPerRound - ref) / r.se : null;
+  $('#simExact').innerHTML = exactBase === null ? 'Valore esatto non ancora calcolato.' : `EV esatto a sabot pieno con strategia ottima per composizione: <b class="num">${pct(exactBase, 3)}</b>${bsExact !== null ? `<br>EV esatto seguendo la Basic Strategy: <b class="num">${pct(bsExact, 3)}</b>` : ''}${z !== null ? `<br>Scarto della simulazione dal valore esatto della stessa strategia: <b class="num">${z.toFixed(2)}</b> errori standard. ${Math.abs(z) <= 3 ? 'Compatibile.' : 'Non compatibile: da investigare.'}<br><span class="mute">Il sabot si consuma durante la simulazione (penetrazione), quindi l'EV può scostarsi leggermente dal calcolo a sabot pieno.</span>` : ''}`;
+  if (r) $('#simTC').innerHTML = `<h3 style="font-size:18px">EV per True Count (puntata unitaria)</h3><div class="scroll"><table><thead><tr><th>TC</th><th>Mani</th><th>EV</th><th>± IC 95%</th></tr></thead><tbody>${r.tcTable.map(x => `<tr><td>${x.tc > 0 ? '+' : ''}${x.tc}</td><td class="num">${x.n.toLocaleString('it-IT')}</td><td class="num">${pct(x.ev, 2)}</td><td class="num">${pct(x.ci95, 2)}</td></tr>`).join('')}</tbody></table></div><p class="small">Pendenza stimata (regressione per mano): <b class="num">${pct(r.hiloSlope, 3)}</b> di vantaggio per punto di True Count.</p>`;
+}
+
+// ---------- Dashboard ----------
+function renderDash() {
+  const T = JSON.parse(document.getElementById('s-tests').textContent || '{}');
+  const dec = decisions, dis = dec.filter(d => d.bs && d.bs !== d.best), gain = dis.reduce((s, d) => s + (d.ev - (d.evBs ?? d.ev)), 0);
+  const dl = [];
+  dl.push(`<div class="panel"><h2 style="font-size:22px">Validazione del motore</h2><p class="small mute">Risultati dei test automatici eseguiti sul motore durante lo sviluppo (${T.date ? new Date(T.date).toLocaleDateString('it-IT') : '—'}), con Node.js su questo stesso codice.</p>
+    <ul class="small">${(T.results || []).map(t => `<li>${t.ok ? '✓' : '✗'} ${esc(t.name)}${t.detail ? ' — ' + esc(t.detail) : ''}</li>`).join('')}</ul>
+    ${T.advanced ? `<ul class="small">${T.advanced.map(t => `<li>${t.ok ? '✓' : '✗'} ${esc(t.name)} — ${esc(t.detail)}</li>`).join('')}</ul>` : ''}
+    ${T.mc ? `<h3 style="font-size:18px;margin-top:10px">Esatto vs Monte Carlo a parità di strategia (40 milioni di mani per riga, seed diversi)</h3><div class="scroll"><table><thead><tr><th>Regole</th><th>Strategia ottima</th><th>Basic esatta</th><th>Simulata</th><th>Scarto (σ)</th></tr></thead><tbody>${Object.entries(T.mc).map(([k, v]) => `<tr><td class="small">${esc(k)}</td><td class="num">${pct(v.optimalCD, 3)}</td><td class="num">${pct(v.basicExact, 3)}</td><td class="num">${pct(v.sim, 3)}</td><td class="num">${v.z.toFixed(2)}</td></tr>`).join('')}</tbody></table></div>
+    <p class="small mute">Gli scarti stanno tutti entro ±1,3σ: calcolo e simulazione concordano. La differenza vista in precedenza veniva dal confronto tra strategie diverse (Basic Strategy simulata contro strategia ottima calcolata), che in singolo mazzo vale circa 0,04 punti.</p>` : ''}
+    ${T.resplit ? `<h3 style="font-size:18px;margin-top:10px">Errore del resplit (Monte Carlo con limite reale di mani, ${T.resplit.trials.toLocaleString('it-IT')} split per riga)</h3><div class="scroll"><table><thead><tr><th>Coppia</th><th>Dealer</th><th>Motore</th><th>Simulato</th><th>Scarto (σ)</th></tr></thead><tbody>${T.resplit.res.map(x => `<tr><td>${x.pair === 1 ? 'A' : x.pair},${x.pair === 1 ? 'A' : x.pair}${x.rules.maxHands === 2 ? ' (no resplit)' : ''}</td><td>${x.up === 1 ? 'A' : x.up}</td><td class="num">${f4(x.exact)}</td><td class="num">${f4(x.mc)}</td><td class="num">${x.z.toFixed(2)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+    ${T.vision ? `<h3 style="font-size:18px;margin-top:10px">Riconoscimento su immagini sintetiche</h3><p class="small">${T.vision.correct}/${T.vision.total} carte corrette tra quelle accettate, ${T.vision.missed} perse, copertura ${pct(T.vision.coverage)}; seme corretto nel ${pct(T.vision.suitAccuracy)} dei casi (picche e fiori si confondono a bassa risoluzione; il seme non entra nel calcolo dell'EV). <span class="mute">Valida la pipeline (rotazione, luce non uniforme, più carte), non l'accuratezza su carte reali: va misurata con il tuo mazzo e video annotati.</span></p>` : ''}</div>`);
+  dl.push(`<div class="panel"><h2 style="font-size:22px">Basic Strategy vs composizione</h2><p class="small">${dec.length} decisioni registrate in sessione. La strategia per composizione del sabot ha scelto un'azione diversa dalla Basic Strategy in <b>${dis.length}</b> casi (${dec.length ? pct(dis.length / dec.length) : '—'}), con un guadagno totale di EV stimato di <b class="num">${f4(gain)}</b> unità.</p>
+    <div class="scroll"><table><thead><tr><th>Mano</th><th>Dealer</th><th>TC</th><th>BS</th><th>Comp.</th><th>ΔEV</th></tr></thead><tbody>${dis.slice(-12).reverse().map(d => `<tr><td>${d.cards.map(c => LAB[c]).join(' ')}</td><td>${LAB[d.up]}</td><td class="num">${d.tc.toFixed(1)}</td><td>${d.bs}</td><td>${d.best}</td><td class="num">${f4(d.ev - (d.evBs ?? d.ev))}</td></tr>`).join('') || '<tr><td colspan="6" class="mute">Nessuna differenza finora</td></tr>'}</tbody></table></div>
+    <div class="row" style="margin-top:10px"><button data-copy="json" data-scope="session">Copia sessione JSON</button><button data-dl="csv" data-scope="session">Scarica eventi CSV</button><button id="clearSess">Azzera sessione</button></div></div>`);
+  const cvCards = events.filter(e => e.t === 'card' && e.source === 'cv');
+  const fixedUids = new Set(events.filter(e => e.t === 'fix').filter(e => { const c = cvCards.find(x => x.uid === e.uid); return c && c.rank !== e.rank; }).map(e => e.uid));
+  const delUids = new Set(events.filter(e => e.t === 'del').map(e => e.uid));
+  const buckets = [[0, 0.6, 'sotto soglia (conferma richiesta)'], [0.6, 0.8, '60–80%'], [0.8, 0.95, '80–95%'], [0.95, 1.01, '≥ 95%']].map(([a, b, l]) => { const cs = cvCards.filter(c => c.conf >= a && c.conf < b); const err = cs.filter(c => fixedUids.has(c.uid)).length, fp = cs.filter(c => delUids.has(c.uid) && !fixedUids.has(c.uid)).length; return `<tr><td>${l}</td><td class="num">${cs.length}</td><td class="num">${err}</td><td class="num">${fp}</td><td class="num">${cs.length ? pct((cs.length - err - fp) / cs.length) : '—'}</td></tr>`; }).join('');
+  dl.push(`<div class="panel"><h2 style="font-size:22px">Accuratezza del riconoscimento sulle tue carte</h2><p class="small mute">Protocollo: in una sessione di verifica correggi ogni carta letta male ed elimina ogni carta inesistente. Le correzioni diventano la misura reale di accuratezza, divisa per livello di confidenza: serve anche a scegliere la soglia.</p>
+    <div class="scroll"><table><thead><tr><th>Confidenza</th><th>Carte</th><th>Rango errato</th><th>Inesistenti</th><th>Corrette</th></tr></thead><tbody>${buckets}</tbody></table></div><p class="small">${cvCards.length} carte lette dalla visione in questa sessione.</p></div>`);
+  const dr = [];
+  dr.push(`<div class="panel"><h2 style="font-size:22px">Vantaggio della casa</h2><p class="small">${exactBase === null ? 'Non ancora calcolato per queste regole.' : `EV esatto del giocatore a sabot pieno: <b class="num">${pct(exactBase, 3)}</b> (${exactBase < 0 ? 'vantaggio della casa ' + pct(-exactBase, 3) : 'vantaggio del giocatore ' + pct(exactBase, 3)}).`}</p><p class="small" id="bsExactOut">${bsExact !== null ? `Seguendo la Basic Strategy: <b class="num">${pct(bsExact, 3)}</b>. La strategia per composizione delle prime due carte vale <b class="num">${exactBase !== null ? f4((exactBase - bsExact) * 100).replace('+', '+') : '—'}</b> punti in più.` : ''}</p><button id="calcBase">${exactBase === null ? 'Calcola' : 'Ricalcola'}</button></div>`);
+  const pts = hiloPoints.filter(p => p.est !== null);
+  const W = 320, H = 200, xs = pts.map(p => p.exact), ys = pts.map(p => p.est), lo = Math.min(-0.02, ...xs, ...ys), hi = Math.max(0.02, ...xs, ...ys), X = v => 30 + (v - lo) / (hi - lo) * (W - 40), Y = v => H - 20 - (v - lo) / (hi - lo) * (H - 30);
+  dr.push(`<div class="panel"><h2 style="font-size:22px">Hi-Lo vs composizione esatta</h2><p class="small mute">Ogni punto: vantaggio esatto calcolato su una composizione reale della sessione (orizzontale) contro la stima Hi-Lo (verticale). Sulla diagonale la stima è perfetta. Aggiungi punti con il pulsante "Calcola il vantaggio esatto" nella scheda Telecamera o Input manuale.</p>
+   <svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:520px"><line x1="${X(lo)}" y1="${Y(lo)}" x2="${X(hi)}" y2="${Y(hi)}" stroke="currentColor" opacity=".35" stroke-dasharray="4 4"/>${pts.map(p => `<circle cx="${X(p.exact)}" cy="${Y(p.est)}" r="4" fill="#d92f3b"/>`).join('')}<text x="${W / 2}" y="${H - 4}" font-size="11" fill="currentColor" text-anchor="middle">esatto</text><text x="10" y="${H / 2}" font-size="11" fill="currentColor" transform="rotate(-90 10 ${H / 2})" text-anchor="middle">Hi-Lo</text></svg>
+   <p class="small">${pts.length} punti. ${pts.length ? 'Errore medio assoluto della stima Hi-Lo: <b class="num">' + pct(pts.reduce((s, p) => s + Math.abs(p.est - p.exact), 0) / pts.length, 3) + '</b>.' : ''}</p></div>`);
+  dr.push(`<div class="panel"><h2 style="font-size:22px">Simulazioni salvate</h2><div class="scroll"><table><thead><tr><th>Mani</th><th>Strategia</th><th>EV</th><th>IC 95%</th><th>Dev. std</th><th>V/P/S</th></tr></thead><tbody>${sims.slice(-15).reverse().map(r => `<tr><td class="num">${r.hands.toLocaleString('it-IT')}</td><td>${r.strategy}${r.spread > 1 ? ' 1–' + r.spread : ''}</td><td class="num">${pct(r.evPerRound, 3)}</td><td class="num">${pct(r.ci95[0], 2)}…${pct(r.ci95[1], 2)}</td><td class="num">${r.sd.toFixed(3)}</td><td class="num">${pct(r.freq.win, 1)}/${pct(r.freq.push, 1)}/${pct(r.freq.lose, 1)}</td></tr>`).join('') || '<tr><td colspan="6" class="mute">Nessuna simulazione</td></tr>'}</tbody></table></div><div class="row" style="margin-top:10px"><button data-copy="json">Copia JSON</button><button data-copy="csv">Copia CSV</button><button data-dl="csv">Scarica CSV</button></div></div>`);
+  $('#dashL').innerHTML = dl.join(''); $('#dashR').innerHTML = dr.join('');
+  $('#calcBase').onclick = async () => { exactBase = null; bsExact = null; store.set('exact2.' + JSON.stringify(rules), null); $('#calcBase').textContent = 'Calcolo…'; await ensureExactBase(); if (bsTable) { bsExact = await wH.call({ type: 'predealbs', rules, T: bsTable, shoe: BJ.fullShoe(rules.decks) }); store.set('bsexact2.' + JSON.stringify(rules), bsExact); } refresh(); };
+  $('#clearSess').onclick = () => { if (!$('#clearSess').dataset.sure) { $('#clearSess').dataset.sure = 1; $('#clearSess').textContent = 'Tocca di nuovo per confermare'; return; } events = []; decisions = []; hiloPoints = []; save(); store.set('decisions', []); store.set('hilo', []); tracker.resetHand(); refresh(); };
+}
+
+// ---------- navigazione e ciclo ----------
+$('#tabs').onclick = e => { const b = e.target.closest('button'); if (!b) return; $$('#tabs button').forEach(x => x.classList.toggle('on', x === b)); $$('.view').forEach(v => v.classList.toggle('active', v.id === 'v-' + b.dataset.v)); if (b.dataset.v === 'dash') renderDash(); if (b.dataset.v === 'sim') renderSimSide(sims[sims.length - 1]); };
+['zone1', 'zone2'].forEach(id => $('#' + id).oninput = () => drawOverlay(ov.width || 640, ov.height || 480));
+function refresh() { state = replay(); renderTable(); renderAnalysis(); renderPending(); analyze(state); if ($('#v-dash').classList.contains('active')) renderDash(); }
+renderRules(); renderCal(); refresh(); loadBS(); ensureExactBase().then(() => { refresh(); renderSimSide(sims[sims.length - 1]); });
+}
+</script>
+</body>
+</html>
